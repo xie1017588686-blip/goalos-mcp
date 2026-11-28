@@ -3,6 +3,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { ensureRuntimeLayout, loadConfig } from './config.mjs';
 
 const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS board_route_init (scope TEXT, seat TEXT, PRIMARY KEY(scope,seat));
+CREATE TABLE IF NOT EXISTS board_delivery (scope TEXT, seat TEXT, hash TEXT, state TEXT, worker_id TEXT,
+  PRIMARY KEY(scope,seat,hash));
 CREATE TABLE IF NOT EXISTS member_runtime (
   scope TEXT NOT NULL, actor_id TEXT NOT NULL, model TEXT, effort TEXT, assignment TEXT,
   PRIMARY KEY(scope,actor_id)

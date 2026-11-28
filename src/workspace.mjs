@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { refreshBoardConfig } from './config.mjs';
 import { fileText, securePath, blockedName } from './ui/fs-api.mjs';
 
 const hidden = new Set(['运行数据', '应用数据', '本地缓存', '密钥', 'node_modules']);
@@ -62,6 +63,7 @@ export function findWorkspaceItem(config, keyword) {
 }
 
 export function bindBoardTask(config, item) {
+  refreshBoardConfig(config);
   const granted = item.directory && config.boardRoutes.some(route =>
     path.resolve(config.workspaceRoot, route.taskDirectory) === item.directory);
   if (!granted) throw new Error('Task is outside authorized board routes.');

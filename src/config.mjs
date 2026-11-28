@@ -155,6 +155,7 @@ export function loadConfig(explicitPath) {
 
   return {
     configPath,
+    boardConfigStamp: configStamp(configPath),
     lang: raw.lang === 'en' ? 'en' : 'zh',
     workspaceRoot,
     runtimeRoot,
@@ -167,6 +168,24 @@ export function loadConfig(explicitPath) {
     workspaceView: raw.workspaceView ?? (Object.keys(projects).length === 0),
     ui,
   };
+}
+
+function configStamp(file) {
+  const info = statSync(file, { bigint: true, throwIfNoEntry: false });
+  return info ? [info.ino, info.mtimeNs, info.ctimeNs, info.size].join(':') : '';
+}
+
+// Hosts stay open across task grants. Always resolve sends with the current local policy.
+export function refreshBoardConfig(config) {
+  const stamp = configStamp(config.configPath);
+  if (stamp === config.boardConfigStamp) return;
+  if (!stamp) throw new Error('Board configuration unavailable.');
+  const next = loadConfig(config.configPath);
+  if (next.workspaceRoot !== config.workspaceRoot || next.runtimeRoot !== config.runtimeRoot)
+    throw new Error('Restart GoalOS to change the workspace or runtime.');
+  config.engines = next.engines;
+  config.boardRoutes = next.boardRoutes;
+  config.boardConfigStamp = stamp;
 }
 
 export function resolveProject(config, scope) {

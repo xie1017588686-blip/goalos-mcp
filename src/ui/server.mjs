@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, watch } from 'node:fs';
+import { primeSeat } from '../seat-routes.mjs';
 import http from 'node:http';
 import path from 'node:path';
 import { postMessage } from '../board.mjs';
@@ -193,6 +194,7 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
           if(!member)fail(409,'Select a current recipient for this task.');
           if(typeof text!=='string'||!text.trim()||text.length>8000)fail(400,'Invalid message.');
           if(member.delivery==='worker' && watchHealth(ctx).state!=='online')fail(409,'Watcher is offline.');
+          if(member.delivery==='worker')primeSeat(ctx,scope,member.name,path.join(item.directory,ctx.config.lang==='en'?'board.md':'留言板.md'));
           return json(res,postMessage(ctx,{scope,text:'@'+member.name+' '+text.trim().replace(/\s+/g,' '),sender:'Owner',sender_role:'owner'}));
         }
         return json(res, postMessage(ctx, { scope, text, sender: 'owner', sender_role: 'owner', kind: 'owner_note' }));

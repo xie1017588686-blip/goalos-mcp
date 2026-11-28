@@ -5,11 +5,12 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { postMessage } from './board.mjs';
 import { assertAllowedCwd, ensureRuntimeLayout, resolveProject, validateScope } from './config.mjs';
+import { primeSeat } from './seat-routes.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 
 const stopProcesses = new WeakMap();
 const taskkill = promisify(execFile);
-const SESSION_ID = /(?:session\s*id|会话\s*(?:id|编号))\s*[:=：]\s*([A-Za-z0-9_-]{6,})/i;
+const SESSION_ID = /^\s*(?:session\s*id|会话\s*(?:id|编号))\s*[:=：]\s*([A-Za-z0-9_-]{6,})\s*$/i;
 
 function withOpenDb(ctx, run) {
   if (!ctx.db || ctx.db.isOpen === false) return;
@@ -95,7 +96,7 @@ function quoteCmdArg(value) {
 function resolveSpawnSpec(engineDef, cwd, resumeSessionId) {
   const rawArgs = engineDef.mode === 'codex'
     ? (resumeSessionId
-        ? ['exec', 'resume', resumeSessionId, '-']
+        ? ['exec', ...engineDef.argsPrefix, '-C', cwd, 'resume', resumeSessionId, '-']
         : ['exec', ...engineDef.argsPrefix, '-C', cwd, '-'])
     : [...engineDef.argsPrefix];
 
@@ -188,7 +189,9 @@ function startWorkerProcess(ctx, job) {
 
   let lineBuf = '';
   let startupHeader = engineDef.mode === 'codex';
+  let sessionCaptured = Boolean(resumeSessionId);
   const saveSession = line => {
+    const fromHeader = startupHeader || engineDef.mode !== 'codex';
     if(startupHeader){
       const header=line.match(/^(model|reasoning effort):\s*([a-z0-9][\w./:+-]{0,95})\s*$/i);
       if(header)withOpenDb(ctx,db=>{
@@ -199,7 +202,9 @@ function startWorkerProcess(ctx, job) {
       if(SESSION_ID.test(line)||/^(user|assistant|codex)$/.test(line.trim()))startupHeader=false;
     }
     const match = line.match(SESSION_ID);
-    if (match) withOpenDb(ctx, db => {
+    if (sessionCaptured || !fromHeader || !match) return;
+    sessionCaptured = true;
+    withOpenDb(ctx, db => {
       db.prepare('UPDATE workers SET session_id = ? WHERE worker_id = ?').run(match[1], workerId);
     });
   };
@@ -281,6 +286,7 @@ export function dispatchWorker(ctx, {
   prompt,
   role = 'executor',
   resume_worker_id,
+  boardReply = false,
   gpu_lock = null,
 }) {
   validateScope(scope);
@@ -315,12 +321,16 @@ export function dispatchWorker(ctx, {
   const outputNames=task ? [...prompt.matchAll(/(?:撰写|写一份(?:短稿|初稿)?|交付|提交|生成|补交|write|deliver|submit)\s*[《`]([^》`\r\n]+\.md)[》`]/gi)].map(m=>m[1]) : [];
   const output=new Set(outputNames).size===1 ? ' 《'+outputNames[0]+'》' : '';
   const cleanName = String(name || 'worker').replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 48);
+  if (task) primeSeat(ctx, scope, cleanName, path.join(task.directory, ctx.config.lang === 'en' ? 'board.md' : '留言板.md'));
   const logPath = path.join(ctx.config.runtimeRoot, 'projects', project.id, 'logs', `${workerId}_${cleanName}.log`);
   const en = ctx.config.lang === 'en';
   const recordRule=en
     ? 'Use the task’s existing numbered assignment. At a meaningful step, record what finished, what remains or what failed, with evidence, in process.md. Read and reply on board.md for handoffs. Respect the task’s write scope.'
     : '按原单的编号做。步骤完成、遇阻或失败时，在本任务已有的过程.md 署名记下对应步骤、实际结果和依据。派单与回传读写同一个留言板.md。遵守本单写入范围。';
-  const fullPrompt = buildWorkerPrompt(project, role, task ? recordRule+'\n\n'+prompt : prompt, targetCwd, en);
+  const replyRule = !boardReply ? '' : en
+    ? '\nThis is a board message to @'+cleanName+'. Answer it under your own name in the original board.md. A status question asks for a report only.'
+    : '\n这是原留言板发给 @'+cleanName+' 的留言。请在本任务原留言板.md 署本岗位名直接回答来信。询问进度只需回报当前步骤、已做和待做。';
+  const fullPrompt = buildWorkerPrompt(project, role, task ? recordRule+replyRule+'\n\n'+prompt : prompt, targetCwd, en);
   const startedAt = new Date().toISOString();
   const lockKey = gpu_lock ? String(gpu_lock) : null;
 

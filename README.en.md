@@ -33,6 +33,8 @@ Start MCP without flags for read-only tools. Run `npm run ui -- --read-only` for
 
 ## Dispatch and review
 
+A task-directory-only grant also allows follow-ups to seats actually dispatched in that task. A follow-up waits for an active run and resumes its recorded Codex session when available. Running boards and watchers reload task grants and revocations.
+
 Discovery reads files. To enable delivery, register an installed local engine under `engines` and authorize a task and seat under `boardRoutes`, for example:
 
 ```json

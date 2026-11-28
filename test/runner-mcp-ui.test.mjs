@@ -103,6 +103,7 @@ for (const lang of ['zh', 'en']) {
     writeFileSync(path.join(fixture.projectRoot, 'localized.mjs'), `import { readFileSync } from 'node:fs';
 console.log(readFileSync(0, 'utf8'));
 console.log('session id: fixture-session');
+console.log('session id: nested-tool-session');
 `);
     claimController(ctx, { scope, engine: 'worker', controller_id: 'lead', note: en ? 'Ready' : '已就绪' });
     const worker = dispatchWorker(ctx, { scope, engine: 'worker', prompt });

@@ -1,4 +1,4 @@
-import path from 'node:path';
+import { taskRoutes } from './seat-routes.mjs';
 import { fileText, securePath } from './ui/fs-api.mjs';
 
 const parts = line => line.split(/[|｜]/).map(s=>s.trim());
@@ -191,7 +191,7 @@ export function taskActivity(item, brief='', routes=[]) {
 export function readActivity(ctx,item) {
   const file=Object.keys(item.files).find(n=>/^(任务书|brief)(?:[-_].*)?\.md$/i.test(n));
   const brief=file?fileText(securePath([ctx.config.workspaceRoot],item.files[file])):'';
-  const routes=ctx.config.boardRoutes.filter(r=>path.resolve(ctx.config.workspaceRoot,r.taskDirectory)===item.directory);
+  const routes=taskRoutes(ctx,item.scope,item.directory);
   const pids=new Map(ctx.db.prepare("SELECT worker_id,pid FROM workers WHERE scope=? AND status='running'").all(item.scope)
     .map(row=>[row.worker_id,row.pid]));
   const workers=item.workers.map(job=>{

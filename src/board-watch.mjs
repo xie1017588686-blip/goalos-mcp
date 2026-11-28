@@ -1,27 +1,55 @@
-import { createHash } from 'node:crypto';
+import { boardMentions } from './seat-routes.mjs';
 import { lstatSync, watch } from 'node:fs';
 import path from 'node:path';
-import { bindBoardTask, discoverWorkspace } from './workspace.mjs';
+import { discoverWorkspace } from './workspace.mjs';
 import { fileText, securePath } from './ui/fs-api.mjs';
+import { refreshBoardConfig } from './config.mjs';
+import { taskRoutes } from './seat-routes.mjs';
 import { dispatchWorker } from './runner.mjs';
 
 // Routes grant delivery rights. Discovering a project never grants those rights.
 export function startBoardWatch(ctx, report = console.log, heartbeat = () => {}, ownsLease = () => true) {
   const { config, db } = ctx;
-  const tasks = discoverWorkspace(config).flatMap(p => p.tasks);
-  const routes = config.boardRoutes.map(route => {
-    const dir = securePath([config.workspaceRoot], path.resolve(config.workspaceRoot, route.taskDirectory));
-    const task = tasks.find(t => t.dir === dir);
-    const passive = !route.engine && !route.seat;
-    if (!task || (!passive && (!config.engines[route.engine] || typeof route.seat !== 'string' || !/^[\p{L}\p{N}_-]+$/u.test(route.seat)))) {
-      throw new Error('Invalid board route, engine or seat.');
+  const observers = new Map();
+  let grants, tasks = [], states = new Map();
+  function currentRoutes() {
+    refreshBoardConfig(config);
+    if (grants !== config.boardRoutes) {
+      const found = discoverWorkspace(config).flatMap(p => p.tasks);
+      const directories = new Set(config.boardRoutes.map(r => securePath([config.workspaceRoot], path.resolve(config.workspaceRoot, r.taskDirectory))));
+      const next = [];
+      for (const dir of directories) {
+        const task = found.find(t => t.dir === dir);
+        if (!task) throw new Error('Invalid board task directory.');
+        next.push(task);
+      }
+      for (const [dir, observer] of observers) {
+        if (!directories.has(dir)) { observer.close(); observers.delete(dir); }
+      }
+      for (const { dir } of next) {
+        if (observers.has(dir)) continue;
+        const observer = watch(dir, (_event, name) => {
+          if (!name || ['留言板.md', 'board.md'].includes(String(name))) poll();
+        });
+        observer.on('error', error => report({error:error.message}));
+        observers.set(dir, observer);
+      }
+      tasks = next;
+      grants = config.boardRoutes;
     }
-    bindBoardTask(config, { scope: task.scope, directory: dir });
-    return { ...route, ...task, board: path.join(dir, config.lang === 'en' ? 'board.md' : '留言板.md') };
-  });
-  db.exec(`CREATE TABLE IF NOT EXISTS board_route_init (scope TEXT, seat TEXT, PRIMARY KEY(scope,seat));
-    CREATE TABLE IF NOT EXISTS board_delivery (scope TEXT, seat TEXT, hash TEXT, state TEXT, worker_id TEXT,
-    PRIMARY KEY(scope,seat,hash))`);
+    const active = new Map();
+    for (const task of tasks) {
+      for (const route of taskRoutes(ctx, task.scope, task.dir)) {
+        if (!route.seat && !route.engine) continue;
+        if (!config.engines[route.engine] || typeof route.seat !== 'string' || !/^[\p{L}\p{N}_-]+$/u.test(route.seat))
+          throw new Error('Invalid board route, engine or seat.');
+        const key = JSON.stringify([task.scope, route.seat, route.engine]);
+        active.set(key, states.get(key) ?? { ...route, ...task, board: path.join(task.dir, config.lang === 'en' ? 'board.md' : '留言板.md') });
+      }
+    }
+    states = active;
+    return active.values();
+  }
   const insert = db.prepare('INSERT OR IGNORE INTO board_delivery VALUES(?,?,?,?,NULL)');
   const update = db.prepare('UPDATE board_delivery SET state=?, worker_id=? WHERE scope=? AND seat=? AND hash=?');
   function scan(route) {
@@ -30,12 +58,7 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
     const revision=stat ? [stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':') : 'absent';
     if(route.revision===revision && !route.pending)return;
     const body = stat ? fileText(securePath([config.workspaceRoot], board)) : '';
-    if (!seat) {route.revision=revision;return;}
-    const messages = body.split(/\r?\n/).slice(0, -1)
-      .map(line => line.match(/^\s*(?:-\s+)?@([\p{L}\p{N}_-]+)[\s：:]+(.+)$/u))
-      .filter(m => m && m[1] === seat).map(m => ({
-        text: m[2].trim(), hash: createHash('sha256').update(m[2].trim()).digest('hex'),
-      }));
+    const messages = boardMentions(body, seat);
     db.exec('BEGIN IMMEDIATE');
     try {
       const first = db.prepare('INSERT OR IGNORE INTO board_route_init VALUES(?,?)').run(scope, seat).changes;
@@ -46,15 +69,17 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
       // Reserve before spawn. An interrupted/uncertain submission needs inspection, never automatic replay.
       const claim = db.prepare(`UPDATE board_delivery SET state='reserved' WHERE scope=? AND seat=? AND hash=? AND state='pending'
         AND NOT EXISTS (SELECT 1 FROM board_delivery d LEFT JOIN workers w ON w.worker_id=d.worker_id
-          WHERE d.scope=? AND d.seat=? AND (d.state IN ('reserved','uncertain') OR w.status IN ('queued','running')))`)
-        .run(scope, seat, hash, scope, seat);
+          WHERE d.scope=? AND d.seat=? AND (d.state IN ('reserved','uncertain') OR w.status IN ('queued','running')))
+        AND NOT EXISTS (SELECT 1 FROM workers WHERE scope=? AND name=? AND status IN ('queued','running'))`)
+        .run(scope, seat, hash, scope, seat, scope, seat);
       if (!claim.changes) continue;
       try {
-        const previous = db.prepare(`SELECT w.worker_id FROM board_delivery d JOIN workers w ON w.worker_id=d.worker_id
-          WHERE d.scope=? AND d.seat=? AND w.engine=? AND w.session_id IS NOT NULL ORDER BY w.started_at DESC LIMIT 1`)
+        const previous = db.prepare(`SELECT worker_id,session_id,gpu_lock,cwd FROM workers
+          WHERE scope=? AND name=? AND engine=? ORDER BY started_at DESC,rowid DESC LIMIT 1`)
           .get(scope, seat, route.engine);
-        const worker = dispatchWorker(ctx, { scope, name: seat, cwd: route.dir, engine: route.engine, prompt: text,
-          resume_worker_id: config.engines[route.engine].mode === 'codex' ? previous?.worker_id : undefined });
+        const worker = dispatchWorker(ctx, { scope, name: seat, cwd: previous?.cwd ?? route.dir, engine: route.engine, prompt: text, boardReply: true,
+          gpu_lock: previous?.gpu_lock,
+          resume_worker_id: config.engines[route.engine].mode === 'codex' && previous?.session_id ? previous.worker_id : undefined });
         update.run('submitted', worker.worker_id, scope, seat, hash);
         report({ scope, seat, state: 'submitted', worker_id: worker.worker_id });
       } catch (error) {
@@ -68,17 +93,15 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
   const poll = () => {
     if (!ownsLease()) return;
     let failure = '';
-    for (const route of routes) {
-      try { scan(route); } catch (error) { failure = error.message; report({ scope: route.scope, error: failure }); }
-    }
+    try {
+      for (const route of currentRoutes()) {
+        try { scan(route); } catch (error) { failure = error.message; report({ scope: route.scope, error: failure }); }
+      }
+    } catch (error) { failure = error.message; report({ error: failure }); }
     heartbeat(failure);
   };
-  for (const route of routes) scan(route);
-  const watchers = routes.map(route => watch(route.dir, (_event, name) => {
-    if (!name || String(name) === path.basename(route.board)) poll();
-  }));
-  for (const w of watchers) w.on('error', error => report({ error: error.message }));
+  for (const route of currentRoutes()) scan(route);
   const timer = setInterval(poll, 1000);
   heartbeat('');
-  return () => { clearInterval(timer); for (const w of watchers) w.close(); };
+  return () => { clearInterval(timer); for (const observer of observers.values()) observer.close(); };
 }
