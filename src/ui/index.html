@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GoalOS · 工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><path d="M3 6.5 10 3l7 3.5L10 10 3 6.5Zm0 3.5 7 3.5 7-3.5M3 13.5l7 3.5 7-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <div><strong>GoalOS</strong><span data-i18n="workbench">工作台</span></div>
+        <span class="connection" id="connection" role="status"><i class="dot"></i><span data-i18n="connecting">连接中</span></span>
+      </div>
+      <label class="project-picker"><span data-i18n="project">项目</span><select id="project"></select></label>
+      <nav id="nav" aria-label="工作台导航"></nav>
+      <div class="utilities">
+        <div class="toggles">
+          <button type="button" id="language">中 / EN</button>
+          <button type="button" id="theme">暗 / 亮</button>
+        </div>
+        <button type="button" id="handoff" class="handoff" data-i18n="copyHandoff">复制接班口令</button>
+      </div>
+    </aside>
+    <main class="stage">
+      <header class="topbar">
+        <button type="button" id="menu" class="icon-button" aria-controls="sidebar" aria-expanded="false" aria-label="菜单">☰</button>
+        <div id="presence" class="presence"></div>
+      </header>
+      <div class="stage-content">
+        <div id="park" class="park" hidden></div>
+        <div id="view" class="view" aria-live="polite"></div>
+      </div>
+      <form id="composer" class="composer" hidden>
+        <div class="composer-inner">
+          <label for="note" class="sr-only" data-i18n="ownerInput">给主控留言或批注…</label>
+          <textarea id="note" rows="1" maxlength="8000" placeholder="给主控留言或批注…" required></textarea>
+          <button type="submit" class="primary" data-i18n="send">发送</button>
+        </div>
+      </form>
+    </main>
+  </div>
+  <dialog id="drawer" class="drawer" aria-labelledby="drawer-title">
+    <header class="dialog-header"><div><h2 id="drawer-title"></h2><p id="drawer-meta" class="muted"></p></div><button type="button" class="icon-button close" aria-label="关闭">×</button></header>
+    <pre id="worker-log" tabindex="0"></pre>
+    <footer class="drawer-footer"><span id="log-state" class="muted"></span><button type="button" id="stop" class="danger" data-i18n="stop">停止工位</button></footer>
+  </dialog>
+  <dialog id="lightbox" class="lightbox" aria-label="图片对比">
+    <header class="dialog-header"><p id="image-caption"></p><button type="button" class="icon-button close" aria-label="关闭">×</button></header>
+    <img id="image" alt="">
+    <footer class="lightbox-controls"><button type="button" id="prev" data-i18n="prev">← 上一张</button><span id="image-index"></span><button type="button" id="next" data-i18n="next">下一张 →</button></footer>
+  </dialog>
+  <dialog id="sections-dialog" class="settings-dialog" aria-labelledby="sections-title">
+    <header class="dialog-header">
+      <h2 id="sections-title" data-i18n="manageSections">管理分区</h2>
+      <button type="button" class="icon-button close" aria-label="关闭">×</button>
+    </header>
+    <div id="sections-body"></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

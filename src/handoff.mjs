@@ -1,0 +1,184 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
+import { fileText, securePath } from './ui/fs-api.mjs';
+import { postMessage } from './board.mjs';
+import { ensureRuntimeLayout, resolveProject, validateScope } from './config.mjs';
+
+function projectRuleStatus(project) {
+  const describe = filePath => (filePath ? { path: filePath, exists: existsSync(filePath) } : null);
+  return {
+    project: project.id,
+    root: project.root,
+    docs: describe(project.docs),
+    playbook: describe(project.playbook),
+    workerRules: describe(project.workerRules),
+    allowedCwds: project.allowedCwds,
+  };
+}
+
+export function readHandoff(ctx, { scope, keyword, document } = {}) {
+  if (keyword || diskScope(scope) || (scope && !ctx.config.projects[scope.split('/')[0]])) {
+    const item = findWorkspaceItem(ctx.config, keyword ?? scope);
+    if (item.scope) {
+      if (document) {
+        if (!Object.hasOwn(item.files, document)) throw new Error('Unknown task document.');
+        return { scope: item.scope, file: item.files[document],
+          text: fileText(securePath([ctx.config.workspaceRoot], item.files[document])) };
+      }
+      item.workers = ctx.db.prepare('SELECT worker_id, name, status, error_message, exit_code, prompt_preview, session_id, started_at, ended_at FROM workers WHERE scope = ? ORDER BY started_at DESC, rowid DESC').all(item.scope);
+      if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='board_delivery'").get()) {
+        const seats = ctx.db.prepare('SELECT worker_id, seat FROM board_delivery WHERE scope=? AND worker_id IS NOT NULL').all(item.scope);
+        const byWorker = new Map(seats.map(row => [row.worker_id, row.seat]));
+        for (const worker of item.workers) worker.name = byWorker.get(worker.worker_id) ?? worker.name;
+      }
+      item.active_workers = item.workers.filter(w => ['running', 'queued'].includes(w.status));
+      item.controller = ctx.db.prepare('SELECT controller_id, engine, claimed_at FROM controllers WHERE scope=?').get(item.scope) ?? null;
+    }
+    if (keyword || item.scope || item.project || item.matches?.length) return item;
+  }
+  validateScope(scope);
+  const project = resolveProject(ctx.config, scope);
+  ensureRuntimeLayout(ctx.config, project.id);
+
+  const controller = ctx.db.prepare(
+    'SELECT scope, controller_id, engine, note, claimed_at FROM controllers WHERE scope = ?'
+  ).get(scope) ?? null;
+
+  const parked = ctx.db.prepare(
+    'SELECT id, controller_id, reason, created_at FROM park_notes WHERE scope = ? ORDER BY created_at DESC LIMIT 8'
+  ).all(scope);
+
+  const activeWorkers = ctx.db.prepare(
+    `SELECT worker_id, name, engine, status, gpu_lock, cwd, session_id, log_path, started_at
+     FROM workers WHERE scope = ? AND status IN ('running', 'queued') ORDER BY started_at ASC`
+  ).all(scope);
+
+  const recentWorkers = ctx.db.prepare(
+    `SELECT worker_id, name, engine, status, exit_code, session_id, log_path, started_at, ended_at
+     FROM workers WHERE scope = ? ORDER BY started_at DESC LIMIT 5`
+  ).all(scope);
+
+  const headRow = ctx.db.prepare(
+    'SELECT COALESCE(MAX(seq), 0) AS head_seq FROM board_messages WHERE scope = ?'
+  ).get(scope);
+
+  return {
+    scope,
+    controller,
+    active_workers: activeWorkers,
+    recent_workers: recentWorkers,
+    parked,
+    board_head_seq: headRow?.head_seq ?? 0,
+    project_rules: projectRuleStatus(project),
+    status: activeWorkers.length > 0 ? 'workers_active' : controller ? 'claimed' : 'unclaimed',
+  };
+}
+
+export function claimController(ctx, { scope, engine, controller_id, note = '', model, reasoning_effort, assignment }) {
+  validateScope(scope);
+  if (typeof engine !== 'string' || !engine.trim()) {
+    throw new Error('claim_controller requires a non-empty "engine" name.');
+  }
+  const project = diskScope(scope)
+    ? bindBoardTask(ctx.config, findWorkspaceItem(ctx.config, scope))
+    : resolveProject(ctx.config, scope);
+  ensureRuntimeLayout(ctx.config, project.id);
+
+  const previousController = ctx.db.prepare(
+    'SELECT scope, controller_id, engine, note, claimed_at FROM controllers WHERE scope = ?'
+  ).get(scope) ?? null;
+
+  const claimedAt = new Date().toISOString();
+  const nextId = (typeof controller_id === 'string' && controller_id.trim()) ? controller_id.trim() : `${engine.trim()}-${randomUUID().slice(0, 8)}`;
+  const cleanNote = typeof note === 'string' ? note.trim() : '';
+  const en = ctx.config.lang === 'en';
+  const announcement = en
+    ? `Controller claimed by ${engine.trim()} (${nextId})${cleanNote ? `: ${cleanNote}` : '.'}`
+    : `${engine.trim()}（${nextId}）已接任主控${cleanNote ? `：${cleanNote}` : '。'}`;
+
+  ctx.db.prepare(
+    `INSERT INTO controllers (scope, controller_id, engine, note, claimed_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(scope) DO UPDATE SET
+       controller_id = excluded.controller_id,
+       engine = excluded.engine,
+       note = excluded.note,
+       claimed_at = excluded.claimed_at`
+  ).run(scope, nextId, engine.trim(), cleanNote, claimedAt);
+  const field=(v,limit)=>typeof v==='string'&&v.trim()?v.trim().slice(0,limit):null;
+  ctx.db.prepare('INSERT OR REPLACE INTO member_runtime(scope,actor_id,model,effort,assignment) VALUES(?,?,?,?,?)')
+    .run(scope,nextId,field(model,96),field(reasoning_effort,48),field(assignment,220));
+
+  ctx.db.prepare(
+    `INSERT INTO board_messages (scope, sender, sender_role, kind, text, created_at)
+     VALUES (?, ?, 'system', 'controller_claim', ?, ?)`
+  ).run(scope, nextId, announcement, claimedAt);
+
+  const snapshot = readHandoff(ctx, { scope });
+  const count = snapshot.active_workers.length;
+  const warning = count > 0
+    ? en
+      ? `Active workers already running/queued (${count}). Check their status before dispatching duplicate work.`
+      : `已有 ${count} 个工位正在运行或排队。请先核对工位状态，避免重复派单。`
+    : null;
+
+  return {
+    claimed: true,
+    ...snapshot,
+    previous_controller: previousController,
+    warning,
+  };
+}
+
+export function parkHandoff(ctx, { scope, reason, controller_id = 'controller' }) {
+  validateScope(scope);
+  if (typeof reason !== 'string' || !reason.trim()) {
+    throw new Error('park requires a non-empty "reason".');
+  }
+  const cleanReason = reason.replace(/\s+/g, ' ').trim();
+  if (cleanReason.length > 500) {
+    throw new Error('park "reason" must be at most 500 characters.');
+  }
+  if (diskScope(scope)) {
+    const label = ctx.config.lang === 'en' ? 'Handoff' : '交班';
+    const receipt = postMessage(ctx, { scope, sender: controller_id, text: label + ' · ' + cleanReason });
+    return { status: 'parked', ...receipt };
+  }
+  const project = resolveProject(ctx.config, scope);
+  ensureRuntimeLayout(ctx.config, project.id);
+
+  const payload = {
+    scope,
+    controller_id: String(controller_id || 'controller'),
+    reason: cleanReason,
+  };
+  const id = createHash('sha256').update(`${scope}\n${cleanReason}`).digest('hex');
+  const createdAt = new Date().toISOString();
+  const noteFile = path.join(ctx.config.runtimeRoot, 'projects', project.id, 'notes', `${id}.json`);
+
+  if (!existsSync(noteFile)) {
+    const tmpFile = `${noteFile}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmpFile, JSON.stringify({ id, ...payload, created_at: createdAt }, null, 2) + '\n', 'utf8');
+      renameSync(tmpFile, noteFile);
+    } finally {
+      if (existsSync(tmpFile)) {
+        try { unlinkSync(tmpFile); } catch {}
+      }
+    }
+  }
+
+  ctx.db.prepare(
+    'INSERT OR IGNORE INTO park_notes (id, scope, controller_id, reason, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(id, scope, payload.controller_id, cleanReason, createdAt);
+
+  return {
+    status: 'parked',
+    id,
+    scope,
+    reason: cleanReason,
+    note_file: noteFile,
+  };
+}

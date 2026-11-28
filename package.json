@@ -1,0 +1,20 @@
+{
+  "name": "goalos-mcp",
+  "version": "0.4.0",
+  "description": "Model-agnostic GoalOS MCP workbench: controller handoff, shared board, zero-token wait, worker dispatch, structured learnings, and safe cleanup.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "goalos-mcp": "./bin/goalos-mcp.mjs"
+  },
+  "scripts": {
+    "start": "node --experimental-sqlite ./bin/goalos-mcp.mjs",
+    "controller": "node --experimental-sqlite ./bin/goalos-mcp.mjs --controller",
+    "ui": "node --experimental-sqlite ./bin/goalos-mcp.mjs --ui",
+    "demo-ui": "node ./scripts/demo-ui.mjs",
+    "test": "node --experimental-sqlite --test ./test/*.test.mjs"
+  }
+}

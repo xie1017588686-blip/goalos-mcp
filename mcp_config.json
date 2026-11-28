@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "goalos-mcp": {
+      "command": "node",
+      "args": [
+        "--experimental-sqlite",
+        "./bin/goalos-mcp.mjs",
+        "--controller",
+        "--ui",
+        "--port",
+        "0"
+      ]
+    }
+  }
+}

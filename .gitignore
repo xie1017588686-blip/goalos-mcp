@@ -1,0 +1,11 @@
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+config.local.json
+.env
+.env.*
+test/.goalos-test-*/

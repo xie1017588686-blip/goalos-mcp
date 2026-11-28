@@ -1,0 +1,433 @@
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createWriteStream, existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { postMessage } from './board.mjs';
+import { assertAllowedCwd, ensureRuntimeLayout, resolveProject, validateScope } from './config.mjs';
+import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
+
+const stopProcesses = new WeakMap();
+const taskkill = promisify(execFile);
+const SESSION_ID = /(?:session\s*id|会话\s*(?:id|编号))\s*[:=：]\s*([A-Za-z0-9_-]{6,})/i;
+
+function withOpenDb(ctx, run) {
+  if (!ctx.db || ctx.db.isOpen === false) return;
+  try {
+    return run(ctx.db);
+  } catch (error) {
+    // SQLite in older Node 22 releases does not expose isOpen.
+    if (error.code !== 'ERR_INVALID_STATE' || !/database is not open/i.test(error.message)) throw error;
+  }
+}
+
+function waitForExit(child, timeout) {
+  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const finish = exited => {
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeout);
+    child.once('exit', onExit);
+  });
+}
+
+async function terminateChild(child, wrapped) {
+  const exited = () => child.exitCode !== null || child.signalCode !== null || !child.pid;
+  if (exited()) return;
+  try {
+    // Kill a command wrapper's tree while the wrapper still has a PID.
+    if (!wrapped && child.kill() && await waitForExit(child, 800)) return;
+    if (exited()) return;
+    if (process.platform === 'win32') {
+      await taskkill('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 3000 });
+    } else {
+      child.kill('SIGKILL');
+    }
+    if (!await waitForExit(child, 2000)) throw new Error('Worker process did not exit.');
+  } catch (cause) {
+    if (!exited()) throw Object.assign(new Error('Could not terminate the worker process.', { cause }), { status: 503 });
+  }
+}
+
+function buildWorkerPrompt(project, role, taskPrompt, allowedCwd, en) {
+  const sections = en ? [
+    '[GoalOS Isolated Worker Assignment]',
+    `Project: ${project.id} | Role: ${role} | Allowed Working Directory: ${allowedCwd}`,
+    `Work only inside "${allowedCwd}". Leave unrelated projects and credentials untouched, and do not dispatch other workers.`,
+  ] : [
+    '【GoalOS 隔离工位任务书】',
+    `项目：${project.id} ｜ 角色：${({ executor: '执行', verifier: '核验' })[role] ?? role} ｜ 允许工作的目录：${allowedCwd}`,
+    `请仅在“${allowedCwd}”内工作。请勿修改无关项目或凭据，也不要派发其他工位。`,
+  ];
+
+  if (project.workerRules) {
+    sections.push(en ? `Project Worker Rules Path: ${project.workerRules}` : `项目工位规则文件：${project.workerRules}`);
+    if (existsSync(project.workerRules)) {
+      const content = readFileSync(project.workerRules, 'utf8');
+      if (Buffer.byteLength(content, 'utf8') <= 8192) {
+        sections.push(en ? `--- Project Rules ---\n${content.trim()}\n--- End Project Rules ---`
+          : `--- 项目规则 ---\n${content.trim()}\n--- 项目规则结束 ---`);
+      }
+    }
+  }
+
+  sections.push(`--- ${en ? 'Task' : '任务'} ---\n${taskPrompt.trim()}`);
+  return sections.join('\n\n');
+}
+
+function readTailLines(filePath, count = 25) {
+  if (!existsSync(filePath)) return [];
+  const text = readFileSync(filePath, 'utf8');
+  const lines = text.split(/\r?\n/);
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return lines.slice(-Math.max(1, count));
+}
+
+function quoteCmdArg(value) {
+  const s = String(value);
+  return /[\s"&|<>^()%]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function resolveSpawnSpec(engineDef, cwd, resumeSessionId) {
+  const rawArgs = engineDef.mode === 'codex'
+    ? (resumeSessionId
+        ? ['exec', 'resume', resumeSessionId, '-']
+        : ['exec', ...engineDef.argsPrefix, '-C', cwd, '-'])
+    : [...engineDef.argsPrefix];
+
+  const cmdLower = engineDef.command.toLowerCase();
+  if (process.platform === 'win32' && (cmdLower.endsWith('.cmd') || cmdLower.endsWith('.bat'))) {
+    const cmdLine = [quoteCmdArg(engineDef.command), ...rawArgs.map(quoteCmdArg)].join(' ');
+    return {
+      command: process.env.ComSpec || 'cmd.exe',
+      args: ['/d', '/s', '/c', `"${cmdLine}"`],
+      shell: false,
+      windowsVerbatimArguments: true,
+    };
+  }
+
+  return { command: engineDef.command, args: rawArgs, shell: false, windowsVerbatimArguments: false };
+}
+
+function startWorkerProcess(ctx, job) {
+  const {
+    workerId,
+    scope,
+    engine,
+    engineDef,
+    cwd,
+    role,
+    fullPrompt,
+    logPath,
+    gpuLock,
+    resumeSessionId,
+  } = job;
+
+  const en = ctx.config.lang === 'en';
+  const { command, args, shell, windowsVerbatimArguments } = resolveSpawnSpec(engineDef, cwd, resumeSessionId);
+  const logStream = createWriteStream(logPath, { flags: 'a', encoding: 'utf8' });
+  logStream.on('error', () => {});
+  logStream.write(`[goalos-mcp] ${en ? 'Starting' : '启动'} ${workerId} (${engine}) · ${cwd} · ${new Date().toISOString()}\n`);
+
+  let child;
+  try {
+    child = spawn(command, args, {
+      cwd,
+      shell,
+      windowsVerbatimArguments,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        ...engineDef.env,
+        GOALOS_SCOPE: scope,
+        GOALOS_WORKER_ID: workerId,
+        GOALOS_ROLE: role,
+      },
+    });
+  } catch (err) {
+    logStream.write(`[goalos-mcp] ${en ? 'Could not start worker: ' : '无法启动工位：'}${err.message}\n`);
+    logStream.end();
+    finalizeWorker(ctx, job, 1, err.message);
+    pumpGpuQueue(ctx, gpuLock);
+    return;
+  }
+
+  ctx.activeProcesses.set(workerId, child);
+  ctx.db.prepare('UPDATE workers SET status = ?, pid = ? WHERE worker_id = ?').run('running', child.pid ?? null, workerId);
+
+  let settled = false;
+  let stopRequested = false;
+  let stopping;
+  let completion;
+  const finishOnce = (code, errMsg) => {
+    if (settled) return;
+    settled = true;
+    completion = () => {
+      ctx.activeProcesses.delete(workerId);
+      if (!finalizeWorker(ctx, job, code, errMsg)) return;
+      pumpGpuQueue(ctx, gpuLock);
+    };
+    logStream.end(() => { if (!stopRequested) completion(); });
+  };
+  stopProcesses.set(child, () => {
+    if (stopping) return stopping;
+    stopRequested = true;
+    stopping = terminateChild(child, windowsVerbatimArguments).catch(error => {
+      stopRequested = false;
+      stopping = undefined;
+      completion?.();
+      throw error;
+    });
+    return stopping;
+  });
+
+  let lineBuf = '';
+  let startupHeader = engineDef.mode === 'codex';
+  const saveSession = line => {
+    if(startupHeader){
+      const header=line.match(/^(model|reasoning effort):\s*([a-z0-9][\w./:+-]{0,95})\s*$/i);
+      if(header)withOpenDb(ctx,db=>{
+        const column=header[1].toLowerCase()==='model'?'model':'effort';
+        db.prepare(`INSERT INTO member_runtime(scope,actor_id,${column}) VALUES(?,?,?)
+          ON CONFLICT(scope,actor_id) DO UPDATE SET ${column}=excluded.${column}`).run(scope,workerId,header[2]);
+      });
+      if(SESSION_ID.test(line)||/^(user|assistant|codex)$/.test(line.trim()))startupHeader=false;
+    }
+    const match = line.match(SESSION_ID);
+    if (match) withOpenDb(ctx, db => {
+      db.prepare('UPDATE workers SET session_id = ? WHERE worker_id = ?').run(match[1], workerId);
+    });
+  };
+  const handleChunk = text => {
+    logStream.write(text);
+    lineBuf += text;
+    const lines = lineBuf.split(/\r?\n/);
+    lineBuf = lines.pop() ?? '';
+    for (const line of lines) saveSession(line);
+  };
+
+  child.stdout?.setEncoding('utf8').on('data', handleChunk);
+  child.stderr?.setEncoding('utf8').on('data', handleChunk);
+  child.stdin?.on('error', () => {});
+  child.stdin?.end(fullPrompt + '\n');
+
+  child.on('error', err => {
+    if (settled || stopRequested) return;
+    logStream.write(`\n[goalos-mcp] ${en ? 'Process error: ' : '进程异常：'}${err.message}\n`);
+    finishOnce(1, err.message);
+  });
+
+  child.on('close', (code, signal) => {
+    if (settled) return;
+    saveSession(lineBuf);
+    const exitCode = typeof code === 'number' ? code : 1;
+    const errMsg = signal
+      ? (en ? `Terminated by signal ${signal}` : `进程因信号 ${signal} 终止`)
+      : exitCode !== 0 ? (en ? `Exited with code ${exitCode}` : `进程退出，退出码为 ${exitCode}`) : null;
+    logStream.write(`\n[goalos-mcp] ${en ? 'Exit code: ' : '退出码：'}${exitCode}${signal ? ` · ${signal}` : ''} · ${new Date().toISOString()}\n`);
+    finishOnce(exitCode, errMsg);
+  });
+}
+
+function finalizeWorker(ctx, job, exitCode, errMsg) {
+  const { workerId, scope, name, logPath } = job;
+  const status = exitCode === 0 ? 'completed' : 'failed';
+  const endedAt = new Date().toISOString();
+
+  return withOpenDb(ctx, db => {
+    const updated = db.prepare(
+      "UPDATE workers SET status = ?, exit_code = ?, error_message = ?, ended_at = ? WHERE worker_id = ? AND status = 'running'"
+    ).run(status, exitCode, errMsg, endedAt, workerId);
+    if (!updated.changes) return false;
+
+    const tail = diskScope(scope) ? '' : readTailLines(logPath, 6).filter(line => line.trim() && !line.startsWith('[goalos-mcp]')).join(' | ').slice(0, 260);
+    const summary = ctx.config.lang === 'en'
+      ? `Worker "${name}" (${workerId}) ${status} with exit code ${exitCode}. Log: ${logPath}${tail ? ` | Recent output: ${tail}` : ''}`
+      : `工位“${name}” (${workerId}) ${exitCode === 0 ? '已完成' : '执行失败'}，退出码 ${exitCode}。日志：${logPath}${tail ? ` ｜ 最近输出：${tail}` : ''}`;
+    postMessage(ctx, {
+      scope,
+      sender: name,
+      sender_role: 'worker',
+      kind: exitCode === 0 ? 'worker_done' : 'worker_error',
+      text: summary,
+      worker_id: workerId,
+    });
+    return true;
+  });
+}
+
+function pumpGpuQueue(ctx, gpuLock) {
+  if (!gpuLock) return;
+  withOpenDb(ctx, db => {
+    const runningHolder = db.prepare(
+      `SELECT worker_id FROM workers WHERE gpu_lock = ? AND status = 'running' LIMIT 1`
+    ).get(gpuLock);
+    if (runningHolder) return;
+    const nextJob = ctx.gpuQueues.get(gpuLock)?.shift();
+    if (nextJob) startWorkerProcess(ctx, nextJob);
+  });
+}
+
+export function dispatchWorker(ctx, {
+  scope,
+  name = 'worker',
+  engine,
+  cwd,
+  prompt,
+  role = 'executor',
+  resume_worker_id,
+  gpu_lock = null,
+}) {
+  validateScope(scope);
+  if (typeof prompt !== 'string' || !prompt.trim()) {
+    throw new Error('dispatch_worker requires a non-empty "prompt".');
+  }
+  const task = diskScope(scope) ? findWorkspaceItem(ctx.config, scope) : null;
+  const project = task ? bindBoardTask(ctx.config, task) : resolveProject(ctx.config, scope);
+  ensureRuntimeLayout(ctx.config, project.id);
+
+  const engineDef = ctx.config.engines[engine];
+  if (!engineDef) {
+    throw new Error(`Engine "${engine}" is not registered in config.engines.`);
+  }
+  const targetCwd = task
+    ? assertAllowedCwd({ root: task.directory, allowedCwds: [task.directory] }, cwd)
+    : assertAllowedCwd(project, cwd);
+
+  let resumeSessionId = null;
+  if (resume_worker_id) {
+    const prev = ctx.db.prepare('SELECT session_id, scope FROM workers WHERE worker_id = ?').get(resume_worker_id);
+    if (!prev || prev.scope !== scope) {
+      throw new Error(`Cannot resume unknown worker "${resume_worker_id}" in scope "${scope}".`);
+    }
+    if (!prev.session_id) {
+      throw new Error(`Worker "${resume_worker_id}" has no recorded session_id to resume.`);
+    }
+    resumeSessionId = prev.session_id;
+  }
+
+  const workerId = `wrk_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const outputNames=task ? [...prompt.matchAll(/(?:撰写|写一份(?:短稿|初稿)?|交付|提交|生成|补交|write|deliver|submit)\s*[《`]([^》`\r\n]+\.md)[》`]/gi)].map(m=>m[1]) : [];
+  const output=new Set(outputNames).size===1 ? ' 《'+outputNames[0]+'》' : '';
+  const cleanName = String(name || 'worker').replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 48);
+  const logPath = path.join(ctx.config.runtimeRoot, 'projects', project.id, 'logs', `${workerId}_${cleanName}.log`);
+  const en = ctx.config.lang === 'en';
+  const recordRule=en
+    ? 'Use the task’s existing numbered assignment. At a meaningful step, record what finished, what remains or what failed, with evidence, in process.md. Read and reply on board.md for handoffs. Respect the task’s write scope.'
+    : '按原单的编号做。步骤完成、遇阻或失败时，在本任务已有的过程.md 署名记下对应步骤、实际结果和依据。派单与回传读写同一个留言板.md。遵守本单写入范围。';
+  const fullPrompt = buildWorkerPrompt(project, role, task ? recordRule+'\n\n'+prompt : prompt, targetCwd, en);
+  const startedAt = new Date().toISOString();
+  const lockKey = gpu_lock ? String(gpu_lock) : null;
+
+  const lockBusy = lockKey && Boolean(
+    ctx.db.prepare(`SELECT worker_id FROM workers WHERE gpu_lock = ? AND status = 'running' LIMIT 1`).get(lockKey)
+  );
+
+  ctx.db.prepare(
+    `INSERT INTO workers (worker_id, scope, name, engine, cwd, session_id, gpu_lock, status, log_path, prompt_preview, started_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(workerId, scope, cleanName, engine, targetCwd, resumeSessionId, lockKey, lockBusy ? 'queued' : 'running', logPath, prompt.trim().slice(0, 160), startedAt);
+
+  postMessage(ctx, {
+    scope,
+    sender: 'controller',
+    sender_role: 'controller',
+    kind: 'dispatch',
+    text: en
+      ? `Dispatched ${cleanName} (${workerId}) via ${engine}.${output}${lockBusy ? ` Waiting for GPU lock ${lockKey}.` : ''}`
+      : `已通过 ${engine} 派发工位“${cleanName}” (${workerId})。${output}${lockBusy ? `正在排队等待 GPU 锁 ${lockKey}。` : ''}`,
+    worker_id: workerId,
+  });
+
+  const job = {
+    workerId,
+    scope,
+    name: cleanName,
+    engine,
+    engineDef,
+    cwd: targetCwd,
+    role,
+    fullPrompt,
+    logPath,
+    gpuLock: lockKey,
+    resumeSessionId,
+  };
+
+  if (lockBusy) {
+    if (!ctx.gpuQueues.has(lockKey)) ctx.gpuQueues.set(lockKey, []);
+    ctx.gpuQueues.get(lockKey).push(job);
+    return { worker_id: workerId, scope, name: cleanName, status: 'queued', gpu_lock: lockKey, log_path: logPath };
+  }
+
+  startWorkerProcess(ctx, job);
+  return { worker_id: workerId, scope, name: cleanName, status: 'running', gpu_lock: lockKey, log_path: logPath };
+}
+
+export function getWorkerStatus(ctx, { scope, worker_id, tail_lines = 25 }) {
+  validateScope(scope);
+  if (diskScope(scope)) bindBoardTask(ctx.config, findWorkspaceItem(ctx.config, scope));
+  else resolveProject(ctx.config, scope);
+
+  const rows = worker_id
+    ? ctx.db.prepare('SELECT * FROM workers WHERE scope = ? AND worker_id = ?').all(scope, worker_id)
+    : ctx.db.prepare('SELECT * FROM workers WHERE scope = ? ORDER BY started_at DESC LIMIT 20').all(scope);
+
+  const workers = rows.map(row => ({
+    ...row,
+    log_tail: readTailLines(row.log_path, tail_lines),
+  }));
+
+  return { scope, workers };
+}
+
+export async function stopWorker(ctx, { scope, worker_id, reason }) {
+  validateScope(scope);
+  resolveProject(ctx.config, scope);
+  const en = ctx.config.lang === 'en';
+  const hasReason = reason !== undefined;
+  if (!hasReason) reason = en ? 'Stopped by user.' : '用户主动停止。';
+  if (typeof worker_id !== 'string' || !worker_id) throw new Error('A worker_id is required.');
+  if (typeof reason !== 'string' || !reason.trim()) throw new Error('A non-empty stop reason is required.');
+  reason = reason.trim();
+
+  const byId = ctx.db.prepare('SELECT * FROM workers WHERE scope = ? AND worker_id = ?');
+  const worker = byId.get(scope, worker_id);
+  if (!worker) throw Object.assign(new Error('Worker not found in this scope.'), { status: 404 });
+  if (worker.status === 'stopped') return worker;
+  const queue = ctx.gpuQueues.get(worker.gpu_lock);
+  const queuedIndex = worker.status === 'queued' ? queue?.findIndex(job => job.workerId === worker_id) ?? -1 : -1;
+  const stop = stopProcesses.get(ctx.activeProcesses.get(worker_id));
+  if (worker.status === 'running' && stop) await stop();
+  else if (queuedIndex === -1) {
+    throw Object.assign(new Error('Worker is not active in this GoalOS process.'), { status: 409 });
+  }
+
+  const updated = withOpenDb(ctx, db => db.prepare(
+    "UPDATE workers SET status = 'stopped', ended_at = ?, error_message = ? WHERE worker_id = ? AND status IN ('running', 'queued')"
+  ).run(new Date().toISOString(), reason, worker_id));
+  if (!updated) {
+    ctx.activeProcesses.delete(worker_id);
+    throw Object.assign(new Error(en ? 'GoalOS closed before saving the stop receipt.' : 'GoalOS 已关闭，未能保存停止回执。'), { status: 409 });
+  }
+  if (updated.changes) {
+    ctx.activeProcesses.delete(worker_id);
+    if (queuedIndex !== -1) queue.splice(queuedIndex, 1);
+    try {
+      postMessage(ctx, {
+        scope, sender: 'owner', sender_role: 'owner', kind: 'worker_stopped',
+        text: en
+          ? `Worker "${worker.name}" (${worker_id}) was stopped by the owner.${hasReason ? ` Reason: ${reason}` : ''}`
+          : `工位“${worker.name}” (${worker_id}) 已由所有者停止。${hasReason ? `原因：${reason}` : ''}`,
+        worker_id,
+      });
+    } finally {
+      pumpGpuQueue(ctx, worker.gpu_lock);
+    }
+  }
+  return byId.get(scope, worker_id);
+}

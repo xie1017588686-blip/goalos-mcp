@@ -1,0 +1,182 @@
+#!/usr/bin/env node
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { postMessage, readBoard, waitBoard } from '../src/board.mjs';
+import { scanCleanup } from '../src/cleanup.mjs';
+import { resolveConfigPath } from '../src/config.mjs';
+import { createContext } from '../src/db.mjs';
+import { serveWatcher, launchWatcher } from '../src/watch-service.mjs';
+import { claimController, parkHandoff, readHandoff } from '../src/handoff.mjs';
+import { queryLearning } from '../src/learning.mjs';
+import { runMcpServer } from '../src/mcp.mjs';
+import { getWorkerStatus } from '../src/runner.mjs';
+import { createUiServer } from '../src/ui.mjs';
+
+function parseFlags(argv) {
+  let configPath;
+  let controllerMode = process.env.GOALOS_MODE === 'controller';
+  let uiMode = false;
+  let uiReadOnly = false;
+  let port;
+  const positional = [];
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--config') {
+      configPath = argv[++i];
+    } else if (arg === '--controller') {
+      controllerMode = true;
+    } else if (arg === '--ui') {
+      uiMode = true;
+    } else if (arg === '--read-only') {
+      uiReadOnly = true;
+    } else if (arg === '--port') {
+      port = Number(argv[++i]);
+    } else if (arg === '--help' || arg === '-h') {
+      positional.push('help');
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { configPath, controllerMode, uiMode, uiReadOnly, port, positional };
+}
+
+function parseJsonArg(value) {
+  if (!value) return {};
+  return JSON.parse(value.replace(/^\uFEFF/, ''));
+}
+
+function printHelp() {
+  console.log(`goalos-mcp v0.4.0
+
+Usage:
+  goalos-mcp [--config <path>] [--controller]               Start MCP stdio server
+  goalos-mcp --ui [--read-only] [--port <n>]               Start local workbench (127.0.0.1)
+  goalos-mcp --controller --ui [--port <n>]               Start controller MCP and its workbench together
+  goalos-mcp init-config [--out <path>]                    Write example config.json
+  goalos-mcp handoff <json|scope>                          Read handoff status
+  goalos-mcp watch-board                                   Follow authorized Markdown board routes
+  goalos-mcp claim '{"scope":"...","engine":"..."}'        Claim controller lease
+  goalos-mcp park '{"scope":"...","reason":"..."}'         Park handoff note
+  goalos-mcp board-read <json|scope>                       Read board messages
+  goalos-mcp board-post '{"scope":"...","text":"..."}'     Post message to board
+  goalos-mcp board-wait '{"scope":"...","since":0}'        Wait for board events
+  goalos-mcp worker-status <json|scope>                    Inspect workers
+  goalos-mcp learning-query ['{"project":"..."}']          Query lessons learned
+  goalos-mcp cleanup-scan <json|scope>                     Scan cleanup candidates`);
+}
+
+async function main() {
+  const { configPath, controllerMode, uiMode, uiReadOnly, port, positional } = parseFlags(process.argv.slice(2));
+  const [command, rawArg] = positional;
+
+  if (command === 'help') {
+    printHelp();
+    return;
+  }
+
+  if (command === 'init-config') {
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const templatePath = path.join(pkgRoot, 'templates', 'goalos.config.example.json');
+    const outFlagIdx = positional.indexOf('--out');
+    const dest = outFlagIdx >= 0 && positional[outFlagIdx + 1]
+      ? path.resolve(positional[outFlagIdx + 1])
+      : resolveConfigPath(configPath);
+    if (existsSync(dest)) {
+      throw new Error(`Config already exists at ${dest}. Refusing to overwrite.`);
+    }
+    mkdirSync(path.dirname(dest), { recursive: true });
+    copyFileSync(templatePath, dest);
+    console.log(JSON.stringify({ status: 'created', config_path: dest }));
+    return;
+  }
+
+  const ctx = createContext(configPath);
+
+  if (command === 'watch-board') {
+    serveWatcher(ctx);
+    return;
+  }
+
+  if (uiMode) {
+    const readOnly = uiReadOnly || ctx.config.ui.readOnly;
+    const { server, url } = await createUiServer(ctx, {
+      port: Number.isInteger(port) ? port : ctx.config.ui.port,
+      readOnly,
+    });
+    const address = JSON.stringify({ status: 'listening', url, mode: readOnly ? 'read_only' : 'interactive' });
+    ctx.workbenchUrl = url;
+    if(ctx.config.workspaceView && !readOnly) launchWatcher(ctx);
+    if (!controllerMode) {
+      console.log(address);
+      return;
+    }
+    console.error(address);
+    try {
+      await runMcpServer(ctx, { controllerMode });
+      // Keep the database open while already dispatched workers finish.
+      while (ctx.activeProcesses.size) await new Promise(resolve => setTimeout(resolve, 100));
+    } finally {
+      await new Promise(resolve => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+      ctx.close();
+    }
+    return;
+  }
+
+  if (!command) {
+    try {
+      await runMcpServer(ctx, { controllerMode });
+    } finally {
+      ctx.close();
+    }
+    return;
+  }
+
+  try {
+    const asObj = arg => (arg && arg.trim().startsWith('{') ? parseJsonArg(arg) : arg ? { scope: arg } : {});
+    let result;
+    switch (command) {
+      case 'handoff':
+        result = readHandoff(ctx, asObj(rawArg));
+        break;
+      case 'claim':
+        result = claimController(ctx, parseJsonArg(rawArg));
+        break;
+      case 'park':
+        result = parkHandoff(ctx, parseJsonArg(rawArg));
+        break;
+      case 'board-read':
+        result = readBoard(ctx, asObj(rawArg));
+        break;
+      case 'board-post':
+        result = postMessage(ctx, parseJsonArg(rawArg));
+        break;
+      case 'board-wait':
+        result = await waitBoard(ctx, asObj(rawArg));
+        break;
+      case 'worker-status':
+        result = getWorkerStatus(ctx, asObj(rawArg));
+        break;
+      case 'learning-query':
+        result = queryLearning(ctx, rawArg ? parseJsonArg(rawArg) : {});
+        break;
+      case 'cleanup-scan':
+        result = scanCleanup(ctx, asObj(rawArg));
+        break;
+      default:
+        throw new Error(`Unknown command "${command}". Run with --help for usage.`);
+    }
+    console.log(JSON.stringify(result, null, 2));
+  } finally {
+    ctx.close();
+  }
+}
+
+main().catch(err => {
+  console.error(JSON.stringify({ status: 'error', reason: err.message }));
+  process.exitCode = 1;
+});

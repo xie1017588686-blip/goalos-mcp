@@ -1,0 +1,32 @@
+{
+  "lang": "zh",
+  "workspaceRoot": "./workspace",
+  "runtimeRoot": "../goalos-runtime",
+  "tempRoot": "../goalos-temp",
+  "trashRoot": "../pending-delete",
+  "ui": {
+    "host": "127.0.0.1",
+    "port": 3847,
+    "readOnly": false
+  },
+  "gpuLocks": [
+    "gpu0"
+  ],
+  "projects": {},
+  "engines": {
+    "codex": {
+      "command": "codex",
+      "argsPrefix": [],
+      "mode": "codex",
+      "env": {}
+    },
+    "node-worker": {
+      "command": "node",
+      "argsPrefix": [],
+      "mode": "generic",
+      "env": {}
+    }
+  },
+  "workspaceView": true,
+  "boardRoutes": []
+}

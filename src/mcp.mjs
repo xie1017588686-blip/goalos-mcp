@@ -1,0 +1,312 @@
+import { createInterface } from 'node:readline';
+import { postMessage, readBoard, waitBoard, recordProgress } from './board.mjs';
+import { scanCleanup, stageCleanup } from './cleanup.mjs';
+import { claimController, parkHandoff, readHandoff } from './handoff.mjs';
+import { queryLearning, recordLearning } from './learning.mjs';
+import { dispatchWorker, getWorkerStatus } from './runner.mjs';
+
+const READ_ONLY_TOOLS = [
+  {
+    name: 'workbench_url',
+    description: 'Get the local browser URL served by this MCP process. Optionally open a specific disk task.',
+    inputSchema: { type: 'object', properties: { scope: { type: 'string' } }, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    run(ctx, { scope }) {
+      if (!ctx.workbenchUrl) return { url: null, reason: 'Start this MCP server with --controller --ui.' };
+      const url = new URL(ctx.workbenchUrl);
+      if (scope) {
+        const item = readHandoff(ctx, { keyword: scope });
+        if (!ctx.config.workspaceView || item.scope !== scope || !item.directory) throw new Error('Unknown disk task.');
+        url.searchParams.set('scope', scope);
+      }
+      return { url: url.href };
+    },
+  },
+  {
+    name: 'handoff',
+    description: 'Find original task files, board and workers by project/task keyword, or read a configured scope.',
+    inputSchema: {
+      type: 'object',
+      properties: { scope: { type: 'string' }, keyword: { type: 'string' },
+        document: { type: 'string', description: 'Read a Markdown original by filename from the matched task.' } },
+      anyOf: [{ required: ['scope'] }, { required: ['keyword'] }],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => readHandoff(ctx, args),
+  },
+  {
+    name: 'board_read',
+    description: 'Read shared board messages and attached artifact metadata after sequence cursor `since`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        since: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+      required: ['scope'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => readBoard(ctx, args),
+  },
+  {
+    name: 'board_wait',
+    description: 'Zero-LLM-token blocking wait for new board messages or worker completion events after `since`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        since: { type: 'integer', minimum: 0 },
+        timeout_sec: { type: 'number', minimum: 0.1, maximum: 180 },
+        poll_ms: { type: 'integer', minimum: 50, maximum: 2000 },
+      },
+      required: ['scope'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => waitBoard(ctx, args),
+  },
+  {
+    name: 'worker_status',
+    description: 'Inspect running, queued, completed, or failed workers and tail their log files.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        worker_id: { type: 'string' },
+        tail_lines: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+      required: ['scope'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => getWorkerStatus(ctx, args),
+  },
+  {
+    name: 'learning_query',
+    description: 'Query concise 6-field positive/negative lessons learned before dispatching or when blocked.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        project: { type: 'string' },
+        role: { type: 'string', enum: ['controller', 'executor', 'verifier', 'all'] },
+        query: { type: 'string' },
+        include_common: { type: 'boolean' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => queryLearning(ctx, args),
+  },
+  {
+    name: 'cleanup_scan',
+    description: 'Read-only scan of stageable logs, artifacts, and temp directories for a scope, protecting active workers.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        older_than_hours: { type: 'number', minimum: 0 },
+      },
+      required: ['scope'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => scanCleanup(ctx, args),
+  },
+];
+
+const CONTROLLER_TOOLS = [
+  {
+    name: 'claim_controller',
+    description: 'Claim controller lease for a scope, returning previous controller, active workers, parked notes, and project rules.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        engine: { type: 'string' },
+        controller_id: { type: 'string' },
+        note: { type: 'string' },
+        model: { type: 'string', description: 'Model for this controller session, if known.' },
+        reasoning_effort: { type: 'string', description: 'Reasoning effort of this controller session, if known.' },
+        assignment: { type: 'string', description: 'Short responsibility for this task.' },
+      },
+      required: ['scope', 'engine'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => claimController(ctx, args),
+  },
+  {
+    name: 'park',
+    description: 'Record a concise cross-AI handoff checkpoint note for the next controller.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        reason: { type: 'string' },
+        controller_id: { type: 'string' },
+      },
+      required: ['scope', 'reason'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => parkHandoff(ctx, args),
+  },
+  {
+    name: 'record_progress',
+    description: 'Append a signed work note to the authorized task’s existing process Markdown. Does not dispatch work.',
+    inputSchema: {type:'object',properties:{scope:{type:'string'},sender:{type:'string'},text:{type:'string'}},required:['scope','sender','text'],additionalProperties:false},
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+    run:recordProgress,
+  },
+  {
+    name: 'board_post',
+    description: 'Post a directive, review decision, checkpoint, or artifact/screenshot reference onto the shared board.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        sender: { type: 'string' },
+        sender_role: { type: 'string' },
+        kind: { type: 'string' },
+        text: { type: 'string' },
+        artifact_path: { type: 'string' },
+        artifact_caption: { type: 'string' },
+        artifact_kind: { type: 'string' },
+        worker_id: { type: 'string' },
+      },
+      required: ['scope', 'text'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => postMessage(ctx, args),
+  },
+  {
+    name: 'dispatch_worker',
+    description: 'Spawn or resume an isolated worker engine strictly inside project allowedCwds, optionally serialized by gpu_lock.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        name: { type: 'string' },
+        engine: { type: 'string' },
+        cwd: { type: 'string' },
+        prompt: { type: 'string' },
+        role: { type: 'string', enum: ['executor', 'verifier', 'research'] },
+        resume_worker_id: { type: 'string' },
+        gpu_lock: { type: 'string' },
+      },
+      required: ['scope', 'engine', 'prompt'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    run: (ctx, args) => dispatchWorker(ctx, args),
+  },
+  {
+    name: 'learning_record',
+    description: 'Record or merge (upsert by project+role+pattern) a concise 6-field positive/negative lesson learned.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        project: { type: 'string' },
+        role: { type: 'string', enum: ['controller', 'executor', 'verifier', 'all'] },
+        pattern: { type: 'string' },
+        when_it_happens: { type: 'string' },
+        bad_example: { type: 'string' },
+        good_example: { type: 'string' },
+        check_how: { type: 'string' },
+        scope_limit: { type: 'string' },
+        evidence_path: { type: 'string' },
+        verified_status: { type: 'string', enum: ['unverified', 'verified', 'deprecated'] },
+      },
+      required: ['pattern', 'when_it_happens', 'bad_example', 'good_example', 'check_how', 'scope_limit', 'evidence_path'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => recordLearning(ctx, args),
+  },
+  {
+    name: 'cleanup_stage',
+    description: 'Safely move validated obsolete logs/artifacts/temp files to trashRoot/<batch_name> and write a reversible archive manifest.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        batch_name: { type: 'string' },
+        paths: { type: 'array', items: { type: 'string' } },
+        reason: { type: 'string' },
+      },
+      required: ['scope', 'batch_name', 'paths', 'reason'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => stageCleanup(ctx, args),
+  },
+];
+
+export function getToolCatalog(controllerMode = false) {
+  return controllerMode ? [...READ_ONLY_TOOLS, ...CONTROLLER_TOOLS] : [...READ_ONLY_TOOLS];
+}
+
+export async function runMcpServer(ctx, { controllerMode = false, input = process.stdin, output = process.stdout } = {}) {
+  const catalog = getToolCatalog(controllerMode);
+  const byName = new Map(catalog.map(tool => [tool.name, tool]));
+  const controllerOnlyNames = new Set(CONTROLLER_TOOLS.map(t => t.name));
+
+  const rl = createInterface({ input, crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    let req;
+    try {
+      req = JSON.parse(line);
+    } catch {
+      output.write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }) + '\n');
+      continue;
+    }
+
+    if (!req || !Object.hasOwn(req, 'id')) continue;
+    const { id, method, params } = req;
+    const reply = { jsonrpc: '2.0', id };
+
+    if (method === 'initialize') {
+      reply.result = {
+        protocolVersion: '2025-06-18',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'goalos-mcp', version: '0.4.0' },
+      };
+    } else if (method === 'ping') {
+      reply.result = {};
+    } else if (method === 'tools/list') {
+      reply.result = {
+        tools: catalog.map(({ name, description, inputSchema, annotations }) => ({
+          name, description, inputSchema, annotations,
+        })),
+      };
+    } else if (method === 'tools/call') {
+      const toolName = params?.name;
+      const tool = byName.get(toolName);
+      if (!tool) {
+        const msg = controllerOnlyNames.has(toolName)
+          ? `Tool "${toolName}" requires controller mode (--controller or GOALOS_MODE=controller).`
+          : `Unknown tool "${toolName}".`;
+        reply.result = { isError: true, content: [{ type: 'text', text: msg }] };
+      } else {
+        try {
+          const result = await tool.run(ctx, params?.arguments ?? {});
+          reply.result = { content: [{ type: 'text', text: JSON.stringify(result) }] };
+        } catch (err) {
+          reply.result = { isError: true, content: [{ type: 'text', text: err.message }] };
+        }
+      }
+    } else {
+      reply.error = { code: -32601, message: 'Method not found' };
+    }
+
+    output.write(JSON.stringify(reply) + '\n');
+  }
+}

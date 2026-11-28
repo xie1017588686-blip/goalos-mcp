@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GoalOS · Workspace</title><link rel="stylesheet" href="/workspace.css"><script type="module" src="/workspace.js"></script></head>
+<body><aside id="sidebar"><div class="brand"><i class="logo" aria-hidden="true"></i>GoalOS</div>
+<h2 data-i="projects"></h2><nav id="projects"></nav>
+<footer><button id="watch-start"><span class="live-dot"></span><span id="connection" role="status"></span></button></footer></aside>
+<button id="scrim" hidden aria-label="关闭项目导航 / Close navigation"></button>
+<main><header><button id="menu" aria-expanded="false" aria-controls="sidebar" data-i="projects"></button><div class="context"><b id="crumb"></b><div class="heading"><h1 id="title">GoalOS</h1><button id="members" aria-haspopup="dialog"></button></div></div></header>
+<details id="progress"><summary><span id="running-count"></span><span id="completed-count"></span></summary><div id="progress-content"></div></details>
+<section class="page"><div class="tabs"><button id="overview-tab" aria-pressed="false"></button><button id="board-tab" aria-pressed="true" data-i="board"></button><button id="graph-tab" aria-pressed="false" data-i="graph"></button><button id="docs-tab" aria-pressed="false" data-i="docs"></button></div>
+<section id="overview-view" hidden></section>
+<section id="board-view"><div class="board-filter"><input type="search" id="message-search"><select id="message-from"></select><select id="message-to"></select></div><div id="feed"></div><button id="open-board" data-i="original"></button></section>
+<section id="graph-view" hidden><div class="canvas"><div class="canvas-head"><strong data-i="team"></strong><button id="live-toggle" type="button"></button></div>
+<div id="nodes"></div><div id="links"></div><div id="particles"></div><div class="legend"><span class="legend-line"></span><span data-i="message"></span><button id="try-motion"></button></div></div>
+<div id="graph-message" hidden><strong id="graph-direction"></strong><p id="graph-text"></p></div></section>
+<section id="doc-view" hidden><select id="files" aria-label="原件 / File"></select><pre id="body"></pre></section>
+</section>
+<form id="composer"><div class="composer-controls"><select id="recipient" aria-label="收件人 / Recipient"></select><textarea id="message" rows="1" maxlength="8000"></textarea><button type="submit" id="send"></button></div><small id="send-feedback" role="status"></small></form>
+</main><dialog id="roster"><div class="dialog-head"><h2 id="roster-title"></h2><button id="close-roster" type="button"></button></div><div id="roster-list"></div></dialog></body></html>
