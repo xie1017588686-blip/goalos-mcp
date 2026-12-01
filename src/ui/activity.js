@@ -8,7 +8,7 @@ const labels = {
   failed:['执行失败','Failed'],stopped:['已停止','Stopped'],retired:['已退役','Retired'],ended:['进程已结束','Process ended'],
   unconfirmed:['运行状态待核实','Unconfirmed process'],no_receipt:['已退出 · 未交稿','Exited without delivery']
 };
-export function activityControls({showDocument,showMessage,showBoard}) {
+export function activityControls({showDocument,showMessage,showBoard,showContext}) {
   let item, en=false, readOnly=true, health='offline', sending=false, starting=false, previousScope,signature='';
   let faces=new Map(), reachable=true;
   const t=(zh,english)=>en?english:zh;
@@ -27,6 +27,7 @@ export function activityControls({showDocument,showMessage,showBoard}) {
     const button=$('watch-start');
     button.dataset.state=reachable?health:'offline';
     $('connection').textContent=!reachable?t('工作台连接中断','Workbench disconnected'):
+      readOnly?t('只读预览','Read-only preview'):
       health==='online'?t('派单监听在线','Watcher online'):health==='starting'?t('正在启动监听','Starting watcher'):
       health==='degraded'?t('监听扫描异常','Scan failed'):t('监听离线 · 重新启动','Watcher offline · Start');
     button.disabled=readOnly||!reachable||starting||['online','starting'].includes(health);
@@ -85,9 +86,7 @@ export function activityControls({showDocument,showMessage,showBoard}) {
   }
   $('members').onclick=()=>{roster();$('roster').showModal();};
   $('close-roster').onclick=()=>$('roster').close();
-  const overview=overviewView({t,label,showDocument,showMessage,feedback:seat=>{
-    showBoard();$('recipient').value=seat;$('recipient').onchange();$('message').focus();
-  }});
+  const overview=overviewView({t,label,showDocument,showContext});
   function render(next,nextItem,faceMap) {
     item=nextItem;faces=faceMap;en=next.lang==='en';readOnly=next.readOnly;
     const a=item?.activity??{members:[],outputs:[],goal:''};
@@ -97,11 +96,12 @@ export function activityControls({showDocument,showMessage,showBoard}) {
       if($('roster').open)$('roster').close();
     }
     $('members').setAttribute('aria-label',t('查看任务成员','Show task members'));
-    $('overview-tab').textContent=t('概览','Overview');
     $('roster-title').textContent=t('本单成员','Task members');$('close-roster').textContent=t('关闭','Close');
     $('message').placeholder=t('给所选岗位留言…','Message the selected seat…');
     $('message').setAttribute('aria-label',t('留言','Message'));$('send').textContent=t('发送','Send');
-    const changed=JSON.stringify([item?.scope,item?.process,a,en,readOnly]);
+    const events=item?.collaboration?.events;
+    const process=events?.filter(event=>['progress','blocked','recovered'].includes(event.kind));
+    const changed=JSON.stringify([item?.scope,a,events?.at(-1),item?.collaboration?.panel?.lastReport,process,item?.collaboration?.overview,en,readOnly]);
     if(changed!==signature){
       signature=changed;
       const prev=$('recipient').value;
@@ -122,7 +122,7 @@ export function activityControls({showDocument,showMessage,showBoard}) {
       const accepted=a.outputs.filter(o=>o.state==='accepted').length;
       const count=a.outputs.length?(a.partial?t('当前可核实 ','Visible '):'')+accepted+' / '+a.outputs.length+t(' 项已完成',' complete'):t('尚无可核对的交付清单','No deliverable list');
       $('completed-count').textContent=count+(blocked.length?' · '+blocked.length+t(' 个岗位异常',' seats need attention'):'');
-      overview(item,faces,readOnly);
+      overview(item,faces);
       const panel=$('progress-content');panel.replaceChildren();
       if(a.goal)panel.append(node('p',a.goal,'goal-text'));
       for(const m of running){
@@ -144,8 +144,6 @@ export function activityControls({showDocument,showMessage,showBoard}) {
       }
       if($('roster').open)roster();
     }
-    $('progress').hidden=!item||!$('overview-view').hidden;
-    $('composer').hidden=!item||$('board-view').hidden;
     paintHealth();
   }
   probe();

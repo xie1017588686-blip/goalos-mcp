@@ -35,6 +35,8 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
       }
       item.active_workers = item.workers.filter(w => ['running', 'queued'].includes(w.status));
       item.controller = ctx.db.prepare('SELECT controller_id, engine, claimed_at FROM controllers WHERE scope=?').get(item.scope) ?? null;
+      const selected = item.workers.find(worker => worker.worker_id === item.controller?.controller_id);
+      if (selected) item.controller.seat = selected.name;
     }
     if (keyword || item.scope || item.project || item.matches?.length) return item;
   }
@@ -76,8 +78,16 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
   };
 }
 
-export function claimController(ctx, { scope, engine, controller_id, note = '', model, reasoning_effort, assignment }) {
+export function claimController(ctx, { scope, engine, controller_id, member_worker_id, note = '', model, reasoning_effort, assignment }) {
   validateScope(scope);
+  if (member_worker_id !== undefined) {
+    const item = readHandoff(ctx,{scope});
+    const worker = item.workers?.find(job => job.worker_id === member_worker_id);
+    if (!worker || item.workers.find(job => job.name === worker.name)?.worker_id !== worker.worker_id)
+      throw new Error('Select the current worker for this task and seat.');
+    engine = ctx.db.prepare('SELECT engine FROM workers WHERE scope=? AND worker_id=?').get(scope,member_worker_id).engine;
+    controller_id = worker.worker_id;
+  }
   if (typeof engine !== 'string' || !engine.trim()) {
     throw new Error('claim_controller requires a non-empty "engine" name.');
   }
@@ -108,7 +118,7 @@ export function claimController(ctx, { scope, engine, controller_id, note = '', 
        claimed_at = excluded.claimed_at`
   ).run(scope, nextId, engine.trim(), cleanNote, claimedAt);
   const field=(v,limit)=>typeof v==='string'&&v.trim()?v.trim().slice(0,limit):null;
-  ctx.db.prepare('INSERT OR REPLACE INTO member_runtime(scope,actor_id,model,effort,assignment) VALUES(?,?,?,?,?)')
+  if (!member_worker_id) ctx.db.prepare('INSERT OR REPLACE INTO member_runtime(scope,actor_id,model,effort,assignment) VALUES(?,?,?,?,?)')
     .run(scope,nextId,field(model,96),field(reasoning_effort,48),field(assignment,220));
 
   ctx.db.prepare(

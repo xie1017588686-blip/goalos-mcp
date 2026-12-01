@@ -27,7 +27,7 @@ export function planSteps(source, text, isBrief=false) {
     if(!inPlan)continue;
     const step=line.match(/^\s{0,3}(?:(\d+)[.、)）]\s*|[-*]\s+(?=\[[ xX]\]))(?:\[([ xX])\]\s*)?(\S.*)$/u);
     if(step){
-      const row={source,number:step[1]||'',checked:step[2]===undefined?null:step[2]!==' ',title:step[3].trim(),author};
+      const row={source,section,number:step[1]||'',checked:step[2]===undefined?null:step[2]!==' ',title:step[3].trim(),author};
       const key=JSON.stringify([author,section,row.number,row.title]);
       const prior=byStep.get(key);
       if(prior && author && row.checked!==null)prior.checked=row.checked;
@@ -44,7 +44,7 @@ export function taskActivity(item, brief='', routes=[]) {
     if(!seats.has(name))seats.set(name,{name,brief:'',last:'',state:'recorded',selectable:false});
     return seats.get(name);
   };
-  const controller=item.controller?.engine;
+  const controller=item.controller?.seat ?? item.controller?.engine;
   if(controller)Object.assign(member(controller),{controller:true,state:'controller'});
   const jobs=new Map();
   for(const job of item.workers??[]) {
@@ -201,6 +201,9 @@ export function readActivity(ctx,item) {
     return {...job,status:'unconfirmed'};
   });
   const activity=taskActivity({...item,workers},brief,routes);
+  activity.runs=workers.map(job=>({
+    id:job.worker_id, seat:job.name, state:job.status, startedAt:job.started_at, endedAt:job.ended_at,
+  }));
   const processFile=Object.keys(item.files).find(n=>/^(过程|process)\.md$/i.test(n));
   activity.steps=file?planSteps(file,brief,true):[];
   if(processFile)activity.steps.push(...planSteps(processFile,fileText(securePath([ctx.config.workspaceRoot],item.files[processFile]),512*1024,'tail')));

@@ -24,11 +24,13 @@ function appendNote(target,sender,body) {
   } finally { closeSync(fd); }
 }
 
-export function recordProgress(ctx,{scope,sender,text}) {
+export function recordProgress(ctx,{scope,sender,text,phase}) {
   validateScope(scope);
   if(!diskScope(scope) || typeof text!=='string' || !text.trim() || typeof sender!=='string' || !sender.trim())throw new Error('Expected a disk task, author and work note.');
   const target=diskBoard(ctx,scope,true,true);
-  appendNote(target,sender,text.trim());
+  const state = phase ?? 'update';
+  if (!['update','working','waiting','blocked','recovered','review'].includes(state)) throw new Error('Invalid progress phase.');
+  appendNote(target,sender,'<!-- goalos:phase '+state+' -->\n'+text.trim());
   return {scope,file:target};
 }
 

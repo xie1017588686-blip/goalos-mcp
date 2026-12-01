@@ -7,10 +7,11 @@ import { postMessage } from '../board.mjs';
 import { scanCleanup } from '../cleanup.mjs';
 import { isPathInside, resolveProject } from '../config.mjs';
 import { stopWorker } from '../runner.mjs';
-import { readHandoff } from '../handoff.mjs';
+import { claimController, readHandoff } from '../handoff.mjs';
 import { discoverWorkspace } from '../workspace.mjs';
 import { launchWatcher, watchHealth } from '../watch-service.mjs';
 import { readActivity } from '../task-activity.mjs';
+import { panelSnapshot, readCollaboration } from './collaboration-data.mjs';
 import {
   blockedName, fail, files, fileText, invalidateProgress, projectProgress, securePath, streamFile,
   toggleCheckbox, updateSections, workerProgress, writeDocument, TEXT_LIMIT,
@@ -26,6 +27,11 @@ const STATIC = {
   '/board-events.mjs': ['board-events.mjs', 'text/javascript'],
   '/overview.js':['overview.js','text/javascript'],
   '/activity.js': ['activity.js','text/javascript'],
+  '/collaboration-view.js': ['collaboration-view.js', 'text/javascript'],
+  '/relationship-graph.js': ['relationship-graph.js', 'text/javascript'],
+  '/collaboration.css': ['collaboration.css', 'text/css'],
+  '/dialogue-view.js': ['dialogue-view.js', 'text/javascript'],
+  '/task-overview.css': ['task-overview.css', 'text/css'],
 };
 const FILE_MUTATIONS = {
   '/api/fs/write': writeDocument,
@@ -172,12 +178,18 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
       const worker = pathname.match(/^\/api\/worker\/([^/]+)\/(log|stop)$/);
       const mutate = Object.hasOwn(FILE_MUTATIONS, pathname) ? FILE_MUTATIONS[pathname] : null;
       const watchStart=ctx.config.workspaceView && pathname==='/api/watcher/start';
-      const writeRoute = mutate || watchStart || pathname === '/api/board/post' || worker?.[2] === 'stop';
+      const designate = ctx.config.workspaceView && pathname === '/api/controller/member';
+      const writeRoute = designate || mutate || watchStart || pathname === '/api/board/post' || worker?.[2] === 'stop';
       if (req.method === 'POST' && writeRoute) {
         if (readOnly) fail(405, 'Method Not Allowed in read-only mode.');
         if (req.headers['x-goalos-token'] !== csrfToken) fail(403, 'Invalid GoalOS token.');
         const bodyLimit = mutate === writeDocument ? 6 * TEXT_LIMIT + 32 * 1024 : undefined;
         const body = await payload(req, bodyLimit);
+        if (designate) {
+          if (typeof body.member_worker_id !== 'string' || !body.member_worker_id) fail(400,'Select a task member.');
+          const result = claimController(ctx,{scope:body.scope,member_worker_id:body.member_worker_id});
+          return json(res,{controller:result.controller});
+        }
         if(watchStart)return json(res,launchWatcher(ctx));
         if (mutate) {
           const result = mutate(ctx.config, body);
@@ -218,9 +230,10 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
             path.resolve(ctx.config.workspaceRoot, r.taskDirectory) === t.dir)) ?? tasks[0];
           setWatchedDirectory(task?.dir);
           const item = task ? taskInfo(task.scope) : null;
+          if (item) item.collaboration = readCollaboration(ctx, item);
           const text = document && item?.files && Object.hasOwn(item.files, document)
-            ? readHandoff(ctx, { keyword: task.scope, document }).text : null;
-          return { projects, item, text, lang: ctx.config.lang,readOnly };
+            ? fileText(securePath([item.directory], item.files[document])) : null;
+          return { projects, item: panelSnapshot(item, searchParams.get('view')), text, lang: ctx.config.lang,readOnly };
         };
         let observer, timer, directory;
         const stream = snapshotStream(collectDisk, 20000);

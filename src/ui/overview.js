@@ -1,129 +1,180 @@
-const make=(tag,cls,text='')=>Object.assign(document.createElement(tag),{className:cls,textContent:text});
-const issues=new Set(['returned','blocked','failed','stopped','no_receipt','missing','unconfirmed']);
-function button(text,fn,cls='action-link'){
-  const b=make('button',cls,text);b.type='button';b.onclick=fn;return b;
+const make = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
+
+function button(text, click, cls) {
+  const control = make('button', cls, text);
+  control.type = 'button';
+  control.onclick = click;
+  return control;
 }
-function shortName(name){return name?.replace(/[（(](?:接任主控|执行工位)[）)]$/,'')||'';}
-function timeOf(iso){return iso?new Date(iso).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false}):'';}
-function reason(o){
-  if(o.state==='missing')return o.file;
-  const text=(o.reason||'').replace(/^.*?(阻塞|退回)[｜|]\s*/,'').replace(/^《[^》]+》\s*/,'');
-  return text||o.excerpt||'';
+
+function clean(text) {
+  return text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[`*]/g, '').trim();
 }
-export function overviewView({t,label,showMessage,showDocument,feedback}){
-  let scope='',filter='',opened=new Set();
-  return function draw(item,faces,readOnly){
-    const root=document.getElementById('overview-view');
-    if(item?.scope!==scope){scope=item?.scope;filter='';opened.clear();root.scrollTop=0;}
-    if(!item){root.replaceChildren(make('p','empty',t('选择一张任务查看进度。','Select a task.')));return;}
-    const a=item.activity;
-    if(!a.members.some(m=>m.name===filter))filter='';
-    const results=a.outputs.filter(o=>!filter||o.seat===filter||o.history?.some(e=>shortName(e.who).toLowerCase()===filter.toLowerCase()));
-    const members=a.members.filter(m=>!filter||m.name===filter);
-    const passed=results.filter(o=>o.state==='accepted').length;
-    const page=make('div','desk');
-    const avatar=(name)=>make('i','portrait face'+(faces.get(name)??(a.members.find(m=>m.name===name)?.controller?0:1)));
-    function disclosure(key,title,cls){
-      const box=make('details',cls);box.open=opened.has(key);
-      const top=make('summary','fold-title');top.append(title,make('i','caret'));box.append(top);
-      box.ontoggle=()=>{if(box.isConnected){if(box.open)opened.add(key);else opened.delete(key);}};
-      return box;
+
+function eventSummary(entry) {
+  return clean(entry.preview ?? entry.text).split(/[｜。\r\n]/u, 1)[0];
+}
+
+function eventTime(entry) {
+  const time = make('time', 'overview-time', entry.localTime?.slice(5) ?? '');
+  if (entry.time) {
+    time.dateTime = entry.time;
+    time.textContent = new Date(entry.time).toLocaleString(document.documentElement.lang, {
+      month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+    });
+  }
+  return time;
+}
+
+
+export function overviewView({ t, label, showDocument, showContext }) {
+  let scope, selected = '';
+  const closed = new Set();
+  function fold(key, cls, initial) {
+    const box = make('details',cls);
+    box.open = closed.has(key) ? !initial : initial;
+    box.ontoggle = () => {
+      if (box.isConnected) box.open === initial ? closed.delete(key) : closed.add(key);
+    };
+    return box;
+  }
+  return function draw(item, faces) {
+    const root = document.getElementById('overview-view');
+    if (scope !== item?.scope) {
+      scope = item?.scope;
+      selected = '';
+      closed.clear();
+      root.parentElement.scrollTop = 0;
     }
-    function heading(title,count){
-      const h=make('h3','section-title',title);if(count!==undefined)h.append(make('span','mini-count',String(count)));return h;
+    if (!item) { root.replaceChildren(make('p','empty',t('选择一张任务','Select a task'))); return; }
+    const page = make('article','swarm-overview');
+    const { activity, collaboration } = item;
+    const ov = collaboration.overview;
+    const actors = collaboration.actors.filter(a => !['historical','owner'].includes(a.role));
+    const records = new Map([...(ov.earlierEvidence || []), ...collaboration.events].map(e => [e.id,e]));
+    const match = seat => !selected || selected === seat;
+    const face = id => make('span','portrait face'+(faces.get(id) ?? 1));
+    const source = e => showDocument(e.source,e.anchor);
+    function pick(id) { selected = selected === id ? '' : id; draw(item,faces); }
+    function chip(id) {
+      const b = button('',()=>pick(id),'sw-seat');
+      b.append(face(id),make('span','',id));
+      return b;
     }
-    const flagged=results.filter(o=>issues.has(o.state));
-    const active=members.filter(m=>m.state==='running');
-    const pendingReview=results.filter(o=>o.state==='submitted').length;
-    const decision=results.length===1 && results[0].history?.findLast(e=>e.kind==='accepted');
-    const title=make('div','desk-heading'),hero=make('section','summary-sheet');
-    const cleanDone=results.length && results.length===passed && !a.partial;
-    hero.dataset.tone=flagged.length?'attention':active.length?'running':cleanDone?'complete':'neutral';
-    const headline=flagged.length?t(flagged.length+' 项交付需要处理',flagged.length+' deliveries need attention')
-      : active.length?t(active.map(m=>m.name).join('、')+' 执行中',active.length+' seats working')
-      : cleanDone && decision?t(results[0].seat+'已交稿，'+shortName(decision.who)+' 已验收',results[0].seat+' delivered · accepted by '+shortName(decision.who))
-      : cleanDone?t('本轮交付已完成','Delivery complete'):pendingReview?t(pendingReview+' 项交付等候验收',pendingReview+' awaiting review'):t('任务进度','Task progress');
-    title.append(make('h2','',headline));
-    if(results.length)title.append(make('span','fraction',t(a.partial?'可核实 ':'已完成 ',a.partial?'Visible ':'Completed ')+passed+' / '+results.length));
-    hero.append(title);
-    if(results.length){const track=make('div','segment-track');track.setAttribute('aria-hidden','true');for(const o of results)track.append(make('i','seg-'+o.state));hero.append(track);}
-    if(filter)hero.append(make('p','goal-sentence',t('当前成员 · ','Member · ')+filter));
-    else if(a.goal)hero.append(make('p','goal-sentence',a.goal.match(/^.*?[。！？](?=.|$)/u)?.[0]||a.goal));
-    page.append(hero);
-    let bar;
-    if(a.members.length){
-      bar=make('div','team-filter');
-      const choose=(name)=>{filter=name;draw(item,faces,readOnly);};
-      const all=button(t('全部','All'),()=>choose(''),'seat-pill');all.setAttribute('aria-pressed',String(!filter));bar.append(all);
-      for(const m of a.members){
-        const chip=button('',()=>choose(m.name),'seat-pill');chip.prepend(avatar(m.name),document.createTextNode(m.name));
-        chip.setAttribute('aria-pressed',String(filter===m.name));bar.append(chip);
+    function row(title, sub, id, state, click) {
+      const r = make('div','sw-row');
+      const copy = click ? button('',click,'sw-copy') : make('div','sw-copy');
+      copy.append(make('strong','',title));
+      if (sub) copy.append(make('small','',sub));
+      const dot = make('i','sw-mark'); dot.dataset.state = state;
+      r.append(dot,copy);
+      if (id) r.append(chip(id));
+      return r;
+    }
+    function sectionTitle(name,count) {
+      const h = make('h3','sw-heading',name);
+      if (count !== undefined) h.append(make('small','',String(count)));
+      return h;
+    }
+    const goal = make('section','sw-box sw-goal');
+    goal.append(make('small','','GOAL'),make('h2','',ov.goal?.title || item.task));
+    if (ov.goal?.description && ov.goal.description !== ov.goal.title) {
+      const description = clean(ov.goal.description);
+      const at = description.indexOf(ov.goal.title);
+      const desc = (at < 0 ? description : description.slice(at + ov.goal.title.length)).replace(/^[\s，：:。—]+/u,'');
+      if (desc) { const copy = make('p','',desc); copy.title = desc; goal.append(copy); }
+    }
+    page.append(goal);
+    const running = ov.active.filter(r=>r.state==='running' && match(r.seat));
+    const live = make('section','sw-box sw-live');
+    live.append(sectionTitle('Running',running.length));
+    for (const run of running) {
+      const actor = actors.find(a=>a.id===run.seat), update = records.get(run.latest);
+      live.append(row(actor?.assignment || run.seat, update ? eventSummary(update) : t('进程已确认运行','Process running'),run.seat,'running',update && (()=>source(update))));
+    }
+    if (!running.length) {
+      const uncertain = ov.uncertain.filter(r=>match(r.seat)).length;
+      live.append(make('p','sw-empty',uncertain ? t('暂无确认运行的工位 · '+uncertain+' 个进程待核实',uncertain+' processes unconfirmed') : t('暂无工位运行','No confirmed running workers')));
+    }
+    page.append(live);
+    const steps = ov.checklistSteps || [];
+    const scoped = steps.filter(s=>match(s.seat));
+    const outputs = (activity.outputs || []).filter(o=>match(o.seat));
+    const useSteps = steps.length > 0;
+    const units = useSteps ? scoped : outputs;
+    const done = units.filter(s=>useSteps ? s.checked === true : s.state === 'accepted');
+    const issues = ov.issues.map(id=>records.get(id)).filter(e=>e && match(activity.runs?.find(r=>r.id===e.workerId)?.seat ?? e.author));
+    if (units.length || issues.length) {
+      const box = fold('plan','sw-box sw-plan',true);
+      const head = make('summary','sw-summary');
+      const dial = make('i','sw-dial');
+      dial.style.setProperty('--done', (units.length ? 100*done.length/units.length : 0)+'%');
+      head.append(dial,make('strong','',useSteps ? t(done.length+' / '+units.length+' 项原单步骤已勾选',done.length+' / '+units.length+' checklist steps') : t(done.length+' / '+units.length+' 项交付已验收',done.length+' / '+units.length+' reviewed')));
+      if (issues.length) head.append(make('small','sw-issue',t(issues.length+' 项遇阻',issues.length+' blocked')));
+      box.append(head);
+      for (const e of issues) box.append(row(eventSummary(e),'',e.author,'blocked',()=>source(e)));
+      const pending = units.filter(s=>!done.includes(s));
+      const remainder = fold('pending','sw-pending',false);
+      remainder.append(make('summary','sw-summary',t('未完成','Remaining') + ' · ' + pending.length));
+      for (const s of units) {
+        const title = clean(s.title || s.file);
+        const [first,...rest] = title.split(/[：:，。；\n]/u);
+        const host = done.includes(s) || !done.length ? box : remainder;
+        host.append(row(first || title,rest.filter(Boolean).join('，'),s.seat,done.includes(s)?'done':'pending',
+          s.source || s.file && item.files[s.file] ? ()=>showDocument(s.source || s.file) : null));
       }
-    }
-    const words={dispatch:t('派单','Assigned'),running:t('接单','Acknowledged'),submitted:t('交稿','Submitted'),blocked:t('报告阻塞','Blocked'),accepted:t('验收通过','Accepted'),returned:t('退回','Returned')};
-    function outputRow(o){
-      const title=make('div','work-summary');
-      const name=o.title.replace(/\.md$/i,'');
-      const iconClass=o.state==='running'?'spin':o.state==='accepted'?'mark-ok':issues.has(o.state)?'mark-issue':'mark-idle';
-      title.append(make('i','state-icon '+iconClass),make('strong','work-name',name));
-      const owner=make('span','owner-chip');if(o.seat)owner.append(avatar(o.seat),document.createTextNode(o.seat));title.append(owner);
-      const box=disclosure('output:'+o.seat+':'+(o.file||o.title),title,'work-row delivery');
-      const line=make('div','work-line');line.append(make('span','state-label s-'+o.state,label(o.state)));
-      const lastReview=o.history?.findLast(e=>e.kind==='accepted'||e.kind==='returned');
-      if(lastReview && ['accepted','returned'].includes(o.state))line.append(make('span','reviewer',shortName(lastReview.who)+t(o.state==='accepted'?' 验收':' 退回',o.state==='accepted'?' reviewed':' returned')));
-      const detail=reason(o);if(detail)line.append(make('span','result-preview',detail));
-      box.firstChild.firstChild.append(line);
-      const body=make('div','work-detail');
-      if(o.excerpt)body.append(make('p','source-excerpt',o.excerpt));
-      for(const e of o.history||[]){
-        const evt=make('div','work-event');
-        evt.append(make('span','event-label',words[e.kind]||label(e.kind)),button(e.who||o.seat,()=>showMessage(e.line)),make('time','event-time',timeOf(e.time)));
-        body.append(evt);
-      }
-      const actions=make('div','row-tools');
-      if(item.files[o.file])actions.append(button(t('打开原稿','Open file'),()=>showDocument(o.file)));
-      if(o.last)actions.append(button(t('看回执','Receipt'),()=>showMessage(o.last)));
-      if(!readOnly && issues.has(o.state) && a.members.find(m=>m.name===o.seat)?.selectable)actions.append(button(t('反馈给工位','Reply to seat'),()=>feedback(o.seat)));
-      body.append(actions);box.append(body);return box;
-    }
-    for(const [name,subset] of [[t('正在执行','Running'),results.filter(o=>o.state==='running')],[t('需要处理','Needs attention'),flagged],[t('等待接续','Pending'),results.filter(o=>!issues.has(o.state)&&!['running','accepted'].includes(o.state))],[t('已完成','Completed'),results.filter(o=>o.state==='accepted')]]){
-      if(!subset.length)continue;
-      const group=make('section','work-group');group.append(heading(name,subset.length));
-      const list=make('div','work-list');for(const o of subset)list.append(outputRow(o));
-      group.append(list);page.append(group);
-    }
-    const uncovered=members.filter(m=>!m.controller && (!results.some(o=>o.seat===m.name)||((m.state==='running'||issues.has(m.state)) && !results.some(o=>o.seat===m.name && o.state===m.state))));
-    if(uncovered.length){
-      const group=make('section','work-group');group.append(heading(t('工位动态','Seat activity')));
-      for(const m of uncovered){
-        const row=make('div','seat-update');row.append(avatar(m.name),make('b','',m.name),make('span','',label(m.state)));
-        if(m.reason||m.last)row.append(make('span','result-preview',m.reason||m.last));
-        if(m.receipt||m.last)row.append(button(t('看回执','Receipt'),()=>showMessage(m.receipt||m.last)));
-        group.append(row);
-      }
-      page.append(group);
-    }
-    if(a.takeover && (!filter||shortName(a.takeover.who).toLowerCase()===filter.toLowerCase())){
-      const e=a.takeover;const row=button('',()=>showMessage(e.line),'handover');
-      row.append(avatar(a.members.find(m=>m.controller)?.name),make('span','',shortName(e.who)+' '+t('已接任主控','took over as controller')),make('time','',timeOf(e.time)),make('i','caret'));
-      page.append(row);
-    }
-    const steps=(a.steps||[]).filter(s=>!filter||s.seat===filter||shortName(s.author).toLowerCase()===filter.toLowerCase()||s.title.includes('@'+filter));
-    if(steps.length){
-      const title=heading(t('原单步骤','Assignment steps'),steps.length);
-      const box=disclosure('steps',title,'steps-fold');const ol=make('ul','step-list');
-      for(const s of steps){
-        const li=make('li','');
-        const icon=s.deliveryState ? (issues.has(s.deliveryState)?'mark-issue':s.deliveryState==='accepted'?'mark-ok':'mark-idle') : s.checked?'mark-ok':'mark-idle';
-        li.append(make('span','step-number',s.number?s.number+'.':''),make('i',icon),make('span','',s.title));
-        if(s.deliveryState)li.append(make('small','state-label s-'+s.deliveryState,label(s.deliveryState)));
-        ol.append(li);
-      }
-      box.append(ol);for(const f of new Set(steps.map(s=>s.source)))box.append(button(f,()=>showDocument(f)));
+      if (done.length && pending.length) box.append(remainder);
       page.append(box);
     }
-    if(!results.length && !uncovered.length && !steps.length && !a.takeover)page.append(make('p','empty',t('还没有可核对的分工记录。','No recorded assignments.')));
-    if(bar){const team=make('section','team-section');team.append(heading(t('团队','Team'),a.members.length),bar);page.append(team);}
-    root.replaceChildren(page);
+    const cards = [];
+    for (const actor of actors.filter(a=>a.role !== 'controller' && match(a.id))) {
+      const last = records.get(actor.recent) || records.get(actor.work);
+      const assigned = (activity.outputs || []).filter(o=>o.seat===actor.id);
+      if (!actor.assignment && !last && !assigned.length) continue;
+      const line = fold('line-'+actor.id,'sw-box sw-line',false);
+      const head = make('summary','sw-summary');
+      const active = running.some(r=>r.seat===actor.id);
+      const title = actor.assignment || actor.name;
+      head.append(make('i','sw-pin'+(active?' moving':'')),make('strong','',title));
+      if (assigned.length) head.append(make('small','sw-fraction',assigned.filter(o=>o.state==='accepted').length+'/'+assigned.length));
+      line.append(head);
+      if (last) line.append(button(clean(last.text),()=>source(last),'sw-evidence'));
+      for (const o of assigned) line.append(row(o.title || o.file,label(o.state),null,o.state==='accepted'?'done':'pending',item.files[o.file]?()=>showDocument(o.file):null));
+      const card = make('section','sw-workline');
+      card.append(line);
+      const now = make('div','sw-now');
+      now.append(actor.assignment ? chip(actor.id) : make('b','','Now'),make('span','',last ? eventSummary(last) : label(actor.runtime || 'recorded')));
+      card.append(now); cards.push(card);
+    }
+    page.append(...cards.slice(0,2));
+    if (cards.length > 2) {
+      const extra = fold('lines','sw-extra',false);
+      extra.append(make('summary','sw-summary',t('其他工作线','More workstreams') + ' · ' + (cards.length-2)),...cards.slice(2));
+      page.append(extra);
+    }
+    const team = make('section','sw-team');
+    team.append(sectionTitle(t('团队','Team')));
+    const lead = actors.find(a=>a.role==='controller');
+    if (lead) {
+      const card = button('',()=>pick(lead.id),'sw-box sw-lead');
+      const copy = make('span','sw-copy'); copy.append(make('strong','',t('协调员','Coordinator')+' · '+lead.name));
+      const last = records.get(lead.recent);
+      if (lead.assignment || last) copy.append(make('small','',lead.assignment || eventSummary(last)));
+      card.append(face(lead.id),copy); team.append(card);
+    }
+    const rail = make('div','sw-rail');
+    for (const id of ['',...actors.map(a=>a.id)]) {
+      const b=button('',()=>pick(id),'sw-person');
+      b.title=id || t('全部','All'); b.setAttribute('aria-pressed',String(selected===id));
+      b.append(id ? face(id) : make('b','sw-all','◎'),make('small','',id || t('全部','All')));
+      if (ov.active.some(r=>r.seat===id && r.state==='running')) b.dataset.running='true';
+      rail.append(b);
+    }
+    team.append(rail);page.append(team);
+    const lastReport=records.get(collaboration.panel.lastReport);
+    const foot=make('nav','sw-links');
+    if (lastReport && match(lastReport.author)) foot.append(button(t('最近回传','Latest report'),()=>source(lastReport),''));
+    foot.append(button(t('过程动态','Activity'),()=>showContext('timeline'),''),button(t('任务原件','Originals'),()=>showContext('docs'),''));
+    page.append(foot);root.replaceChildren(page);
   };
 }
