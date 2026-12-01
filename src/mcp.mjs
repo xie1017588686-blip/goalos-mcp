@@ -122,7 +122,7 @@ const READ_ONLY_TOOLS = [
 const CONTROLLER_TOOLS = [
   {
     name: 'claim_controller',
-    description: 'Claim controller lease for a scope, returning previous controller, active workers, parked notes, and project rules.',
+    description: 'Claim controller for a scope with engine, or designate an existing member using its member_worker_id from handoff. Returns the same current controller for both entry points.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -131,10 +131,12 @@ const CONTROLLER_TOOLS = [
         controller_id: { type: 'string' },
         note: { type: 'string' },
         model: { type: 'string', description: 'Model for this controller session, if known.' },
+        member_worker_id: { type: 'string', description: 'Current worker ID of the selected task member.' },
         reasoning_effort: { type: 'string', description: 'Reasoning effort of this controller session, if known.' },
         assignment: { type: 'string', description: 'Short responsibility for this task.' },
       },
-      required: ['scope', 'engine'],
+      required: ['scope'],
+      anyOf: [{required:['engine']},{required:['member_worker_id']}],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -158,8 +160,8 @@ const CONTROLLER_TOOLS = [
   },
   {
     name: 'record_progress',
-    description: 'Append a signed work note to the authorized task’s existing process Markdown. Does not dispatch work.',
-    inputSchema: {type:'object',properties:{scope:{type:'string'},sender:{type:'string'},text:{type:'string'}},required:['scope','sender','text'],additionalProperties:false},
+    description: 'Append a signed work note to the authorized task’s existing process Markdown. Optional phase describes the work at the time of this note. Use waiting for a dependency, review when ready for review. The workbench generates its display signal from this same write.',
+    inputSchema: {type:'object',properties:{scope:{type:'string'},sender:{type:'string'},text:{type:'string'},phase:{type:'string',enum:['update','working','waiting','blocked','recovered','review']}},required:['scope','sender','text'],additionalProperties:false},
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
     run:recordProgress,
   },
