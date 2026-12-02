@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS gh_transport_outbox (
  channel TEXT, receipt_id TEXT, body TEXT, state TEXT, remote_commit TEXT,
  PRIMARY KEY(channel,receipt_id));
 CREATE TABLE IF NOT EXISTS gh_transport_cursor (channel TEXT PRIMARY KEY, last_commit TEXT);
+CREATE TABLE IF NOT EXISTS gh_transport_health (channel TEXT PRIMARY KEY, updated_at TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS gh_transport_reviews (
  channel TEXT, review_id TEXT, event_id TEXT, message_id TEXT UNIQUE, artifact_hash TEXT,
  PRIMARY KEY(channel,review_id,event_id));`;
@@ -221,13 +222,19 @@ export function startHubTransport(ctx,owns,report) {
   async function tick(){
     if(stopped||busy||Date.now()<next||!owns()||!existsSync(policyFile))return;
     busy=true;next=Date.now()+60000;
+    let key;
     try{
       const p=validatePolicy(JSON.parse(readFileSync(policyFile,'utf8').replace(/^\uFEFF/,'')));
+      init(ctx.db);key=channel(p);
       const target=findWorkspaceItem(ctx.config,p.scope);
       if(target.scope!==p.scope || target.task!==p.task || target.project!==p.project)throw Error('unbound_local_task');
-      init(ctx.db);next=Date.now()+p.intervalSeconds*1000;
+      next=Date.now()+p.intervalSeconds*1000;
       await poll(ctx.db,p,apiRemote(p),()=>!stopped&&owns());
-    }catch(e){report({transport:'github',error:e.message});}finally{busy=false;}
+      if(!stopped && owns())ctx.db.prepare('INSERT OR REPLACE INTO gh_transport_health VALUES(?,?,?)').run(key,now(),'online');
+    }catch(e){
+      if(key && !stopped && ctx.db.isOpen)ctx.db.prepare('INSERT OR REPLACE INTO gh_transport_health VALUES(?,?,?)').run(key,now(),e.message.slice(0,160));
+      report({transport:'github',error:e.message});
+    }finally{busy=false;}
   }
   const timer=setInterval(tick,5000);void tick();
   return ()=>{stopped=true;clearInterval(timer);};
