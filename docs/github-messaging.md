@@ -1,0 +1,11 @@
+# Optional GitHub receipt transport
+
+The existing board watcher polls a local binding named `github-messaging.json` beside the active GoalOS configuration. Without that binding it performs no GitHub calls. The watcher uses the existing GoalOS SQLite connection and watcher lease; it runs the authenticated GitHub CLI with argument arrays. No access tokens belong in this file. Local authoritative facts and publication permissions are never set by incoming messages.
+
+The binding selects repo, branch, inbox, outbox, task, project, GoalOS scope, sender, recipient, intervalSeconds, and grants. Grant entries are SHA-256 digests of approved complete UTF-8 envelope bytes. Optional review grants use reviewerPublicKey (Ed25519 public PEM), sourceThread, and reviews (id, version, sha256). Unsigned messages outside the digest allowlist are rejected. A source thread name alone cannot authenticate anyone.
+
+Each immutable input has schema_version 1, message_id, task_id, from, to, type, created_at, payload (UTF-8 string), and payload_hash (lowercase SHA-256 of that string). Replies may include in_reply_to and correlation_id. The single executable test payload is transport-echo-v1. Other accepted types are indexed for the local controller. For review_increment, the payload string contains project_id, review_id, reviewer, source_thread, task_id, event_id, created_at, artifact_version, artifact_hash, finding, decision and evidence_refs. A review signature covers UTF-8 JSON with top-level envelope keys sorted, no whitespace and signature omitted.
+
+The receipt points to the local message, source commit and processing status. Outbox creates are immutable; on retry the receiver reads GitHub bytes before allowing a new create. Different bytes at that path leave the outbox uncertain. Receipts never dispatch commands. Interrupting inbox pagination keeps the old cursor. Durable events can be scanned again. An unreachable GitHub endpoint leaves local outbox entries pending.
+
+To stop GitHub polling, rename the binding outside its expected filename; allow the current poll to settle. Keep receipt files and ledger rows. Restore the binding to resume. A rewritten upstream history that no longer contains the durable cursor requires reconciliation. The normal handoff response includes a scoped list of recent received messages when the optional ledger exists.

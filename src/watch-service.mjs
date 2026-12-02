@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startBoardWatch } from './board-watch.mjs';
+import { startHubTransport } from './github-messaging.mjs';
 
 function alive(pid) {
   if (!pid) return false;
@@ -50,7 +51,9 @@ export function serveWatcher(ctx) {
   catch (error) {
     ctx.db.prepare('DELETE FROM watch_service WHERE token=?').run(token);ctx.close();throw error;
   }
+  const stopHub=startHubTransport(ctx,owns,e=>console.error(JSON.stringify(e)));
   const shutdown=()=>{
+    stopHub();
     clearInterval(guard);stop();
     ctx.db.prepare('DELETE FROM watch_service WHERE token=?').run(token);
     if(!ctx.activeProcesses.size)ctx.close();

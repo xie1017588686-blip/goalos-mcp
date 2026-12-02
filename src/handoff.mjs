@@ -22,6 +22,9 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
   if (keyword || diskScope(scope) || (scope && !ctx.config.projects[scope.split('/')[0]])) {
     const item = findWorkspaceItem(ctx.config, keyword ?? scope);
     if (item.scope) {
+      if(ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gh_transport_messages'").get()){
+        item.github_messages=ctx.db.prepare("SELECT message_id,task_id,state,received_at,source_commit FROM gh_transport_messages WHERE scope=? ORDER BY rowid DESC LIMIT 50").all(item.scope);
+      }
       if (document) {
         if (!Object.hasOwn(item.files, document)) throw new Error('Unknown task document.');
         return { scope: item.scope, file: item.files[document],
