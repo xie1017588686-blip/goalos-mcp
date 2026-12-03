@@ -8,7 +8,8 @@ import { queryLearning, recordLearning } from './learning.mjs';
 import { dispatchWorker, getWorkerStatus } from './runner.mjs';
 import { setTaskLifecycle } from './task-lifecycle.mjs';
 import { createTaskScaffold, initWorkspace } from './workspace-init.mjs';
-import { workerReturnIdentity } from './worker-returns.mjs';
+import { diskScope } from './workspace.mjs';
+import { requireCurrentChat, workerReturnIdentity } from './worker-returns.mjs';
 
 const READ_ONLY_TOOLS = [
   {
@@ -178,7 +179,7 @@ const CONTROLLER_TOOLS = [
   {
     name: 'record_progress',
     description: 'Append a signed work note to the authorized task’s existing process Markdown. Optional phase describes the work at the time of this note. Use waiting for a dependency, review when ready for review. The workbench generates its display signal from this same write.',
-    inputSchema: {type:'object',properties:{scope:{type:'string'},sender:{type:'string'},text:{type:'string'},phase:{type:'string',enum:['update','working','waiting','blocked','recovered','review']}},required:['scope','sender','text'],additionalProperties:false},
+    inputSchema: {type:'object',properties:{scope:{type:'string'},sender:{type:'string'},text:{type:'string'},learn_from_correction:{type:'boolean',description:'After saving this Owner correction to the original process file, request one background learning pass.'},phase:{type:'string',enum:['update','working','waiting','blocked','recovered','review']}},required:['scope','sender','text'],additionalProperties:false},
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
     run:recordProgress,
   },
@@ -208,7 +209,7 @@ const CONTROLLER_TOOLS = [
   },
   {
     name: 'return_action',
-    description: 'Record controller receipt, or enqueue a pending notification through the originally authorized host. Host enqueue and receipt are separate from review. An uncertain send is not attempted again.',
+    description: 'Record controller receipt, or enqueue a pending notification through the current registered controller chat. Host enqueue and receipt are separate from review. An uncertain send is not attempted again.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -236,13 +237,16 @@ const CONTROLLER_TOOLS = [
         role: { type: 'string', enum: ['executor', 'verifier', 'research'] },
         resume_worker_id: { type: 'string' },
         gpu_lock: { type: 'string' },
-        notify_origin: { type: 'boolean', description: 'With explicit authorization, bind worker submission notices to this controller’s verified launcher-provided host session.' },
+        notify_origin: { type: 'boolean', description: 'Require a verified controller chat before launch. Submissions follow the current controller of the task.' },
       },
       required: ['scope', 'engine', 'prompt'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-    run: (ctx, args) => dispatchWorker(ctx, args),
+    run: (ctx, args) => {
+      if (diskScope(args.scope)) requireCurrentChat(ctx, args.scope);
+      return dispatchWorker(ctx, { notify_origin: true, ...args });
+    },
   },
   {
     name: 'learning_record',
@@ -440,7 +444,8 @@ export async function runMcpServer(ctx, { controllerMode = false, workerProof, i
       reply.result = {
         protocolVersion: '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'goalos-mcp', version: '0.5.2' },
+        ...(controllerMode && !worker ? {instructions: 'When assigned as controller, use handoff then claim_controller and follow the returned controller_brief before dispatch.'} : {}),
+        serverInfo: { name: 'goalos-mcp', version: '0.5.3' },
       };
     } else if (method === 'ping') {
       reply.result = {};
@@ -464,7 +469,7 @@ export async function runMcpServer(ctx, { controllerMode = false, workerProof, i
           if (worker && args.scope !== worker.scope) throw new Error('Worker can access only its launched task board.');
           let result;
           if (worker && toolName === 'board_post') result = postWorkerMessage(ctx, workerProof, args);
-          else if (worker && toolName === 'record_progress') result = recordProgress(ctx, { ...args, sender: worker.name });
+          else if (worker && toolName === 'record_progress') result = recordProgress(ctx, { ...args, sender: worker.name, learn_from_correction: false });
           else result = await tool.run(ctx, args);
           if (controllerMode && !worker && result && typeof result === 'object' && !Array.isArray(result)
               && !result.pending_learning_reviews && toolName !== 'workspace_init') {

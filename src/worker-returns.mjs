@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -13,14 +14,16 @@ export function codexQueueHost(env = process.env, invoke = runFile) {
   return {
     kind: 'codex_queue',
     target,
-    async send({ submission_id, scope, worker_id }) {
+    canSendTo: destination => threadId.test(destination),
+    async send({ submission_id, scope, worker_id }, destination = target) {
+      if (!threadId.test(destination)) throw new Error('Invalid registered controller destination.');
       const message = [
         'GoalOS automated submission notice',
         `A worker submitted to the original task board. Scope: ${scope}. Worker: ${worker_id}. Receipt: ${submission_id}.`,
         'Open GoalOS return_receipts and the original board to inspect the submission.',
       ].join('\n');
       try {
-        const output = await invoke(command, ['queue', '--thread', target, '--message', message, '--resume'], {
+        const output = await invoke(command, ['queue', '--thread', destination, '--message', message, '--resume'], {
           windowsHide: true, timeout: 15_000,
         });
         // The CLI can succeed while warning that the target session did not resume.
@@ -34,12 +37,58 @@ export function codexQueueHost(env = process.env, invoke = runFile) {
   };
 }
 
-export function bindWorkerReturn(ctx, { scope, workerId, sourceBoard, notifyOrigin }) {
+// A controller MCP can start outside the chat shell. Pair only the lease it just claimed.
+export function requestChatBinding(ctx, scope, controllerId, claimedAt) {
+  const ticket = randomBytes(32).toString('hex');
+  ctx.db.prepare('INSERT INTO controller_return_hosts VALUES (?,?,?,?,?)')
+    .run(scope, controllerId, claimedAt, 'pending_codex_shell', hash(ticket));
+  ctx.localLeases ??= new Map();
+  ctx.localLeases.set(scope, {controllerId, claimedAt});
+  return {
+    status: 'requires_chat_shell',
+    instruction: 'Finish this claim in your current chat shell using the following argument vector. Use the inherited chat identity. Do not supply a thread ID. Then continue with the original task.',
+    argv: [process.execPath, '--experimental-sqlite', fileURLToPath(new URL('../bin/goalos-mcp.mjs', import.meta.url)),
+      '--config', ctx.config.configPath, 'attach-chat', ticket],
+  };
+}
+
+export function attachChat(ctx, ticket, env = process.env) {
+  if (!/^[a-f0-9]{64}$/.test(ticket ?? '') || !threadId.test(env.CODEX_THREAD_ID ?? '') ||
+      env.GOALOS_WORKER_RETURN_PROOF || env.GOALOS_WORKER_ID) throw new Error('Use the current controller chat shell.');
+  const row = ctx.db.prepare(`UPDATE controller_return_hosts SET host_kind='codex_queue', host_target=?
+    WHERE host_kind='pending_codex_shell' AND host_target=? AND EXISTS (SELECT 1 FROM controllers c
+      WHERE c.scope=controller_return_hosts.scope AND c.controller_id=controller_return_hosts.controller_id
+        AND c.claimed_at=controller_return_hosts.claimed_at) RETURNING scope, controller_id`)
+    .get(env.CODEX_THREAD_ID, hash(ticket));
+  if (!row) throw new Error('Pairing expired, already used, or superseded by another controller.');
+  return { ...row, status: 'bound' };
+}
+
+export function chatForScope(ctx, scope) {
+  if (ctx.returnHost) return ctx.returnHost;
+  const lease = ctx.localLeases?.get(scope);
+  if (!lease) return null;
+  const row = ctx.db.prepare(`SELECT h.host_target FROM controllers c JOIN controller_return_hosts h
+    USING(scope,controller_id,claimed_at) WHERE scope=? AND controller_id=? AND claimed_at=? AND host_kind='codex_queue'`)
+    .get(scope, lease.controllerId, lease.claimedAt);
+  return row ? codexQueueHost({...process.env, GOALOS_CODEX_QUEUE:'1', CODEX_THREAD_ID:row.host_target}) : null;
+}
+
+// Authorized board watchers have no chat of their own. Use only the registered task route.
+export function boardControllerTransport(ctx, scope) {
+  const route = ctx.db.prepare(`SELECT host_target FROM controllers JOIN controller_return_hosts
+    USING(scope,controller_id,claimed_at) WHERE scope=? AND host_kind='codex_queue'`).get(scope);
+  return route ? codexQueueHost({...process.env, GOALOS_CODEX_QUEUE:'1', CODEX_THREAD_ID:route.host_target}) : null;
+}
+
+export function bindWorkerReturn(ctx, { scope, workerId, sourceBoard, notifyOrigin, transport }) {
   const proof = randomBytes(32).toString('hex');
   const controller = ctx.db.prepare(`SELECT c.controller_id, h.host_kind, h.host_target FROM controllers c
     LEFT JOIN controller_return_hosts h USING(scope, controller_id, claimed_at) WHERE c.scope=?`).get(scope);
-  const host = notifyOrigin && controller?.host_kind === ctx.returnHost?.kind
-    && controller?.host_target === ctx.returnHost?.target ? ctx.returnHost : null;
+  const attached = transport ?? chatForScope(ctx, scope);
+  const host = notifyOrigin && controller?.host_kind === attached?.kind
+    && controller?.host_target === attached?.target ? attached : null;
+  if (notifyOrigin && !host) throw new Error('Claim this task from the connected controller chat before dispatching with notifications. No worker started.');
   ctx.db.prepare('INSERT INTO worker_return_bindings VALUES (?, ?, ?, ?, ?, ?)')
     .run(workerId, hash(proof), sourceBoard, controller?.controller_id ?? null, host?.kind ?? null, host?.target ?? null);
   return proof;
@@ -80,15 +129,21 @@ export function confirmSubmission(ctx, submissionId) {
 }
 
 const SELECT_RETURNS = `SELECT r.*, w.scope, w.name AS worker_name, b.controller_id AS origin_controller_id,
-  b.host_kind, b.host_target FROM worker_returns r JOIN workers w USING(worker_id)
-  JOIN worker_return_bindings b USING(worker_id)`;
+  c.controller_id AS current_controller_id, c.claimed_at AS route_epoch,
+  h.host_kind, h.host_target, n.controller_id AS notified_controller_id
+  FROM worker_returns r JOIN workers w USING(worker_id)
+  JOIN worker_return_bindings b USING(worker_id)
+  LEFT JOIN controllers c ON c.scope=w.scope
+  LEFT JOIN controller_return_hosts h ON b.host_kind IS NOT NULL AND h.scope=w.scope
+    AND h.controller_id=c.controller_id AND h.claimed_at=c.claimed_at
+  LEFT JOIN worker_notice_targets n USING(submission_id)`;
 
 function publicReceipt(row, host) {
   const { host_target, ...receipt } = row;
   const attached = host && host.kind === row.host_kind && host.target === host_target;
   if (row.delivery_state === 'pending') {
     receipt.delivery_detail = host_target
-      ? (attached ? 'awaiting_host_enqueue' : 'origin_host_not_attached')
+      ? (attached ? 'awaiting_host_enqueue' : 'current_controller_host_not_attached')
       : 'no_authorized_host_destination';
   }
   return receipt;
@@ -99,10 +154,21 @@ export function workerReturnReceipts(ctx, { scope, worker_id, submission_id }) {
     WHERE w.scope=? AND (? IS NULL OR w.worker_id=?) AND (? IS NULL OR r.submission_id=?)
     ORDER BY r.created_at DESC, r.rowid DESC LIMIT 100`)
     .all(scope, worker_id ?? null, worker_id ?? null, submission_id ?? null, submission_id ?? null);
-  return rows.map(row => publicReceipt(row, ctx.returnHost));
+  return rows.map(row => publicReceipt(row, chatForScope(ctx, scope)));
+}
+
+export function requireCurrentChat(ctx, scope) {
+  const binding = ctx.db.prepare(`SELECT h.host_kind, h.host_target FROM controllers c
+    LEFT JOIN controller_return_hosts h USING(scope, controller_id, claimed_at) WHERE scope=?`).get(scope);
+  const host = chatForScope(ctx, scope);
+  if (!binding || ((host || binding.host_kind) && (binding.host_kind !== host?.kind ||
+      binding.host_target !== host?.target))) {
+    throw new Error('The current controller chat must claim this task before acting.');
+  }
 }
 
 export function receiveWorkerReturn(ctx, { scope, submission_id }) {
+  requireCurrentChat(ctx, scope);
   const controller = ctx.db.prepare('SELECT controller_id FROM controllers WHERE scope=?').get(scope);
   if (!controller) throw new Error('Claim this task before acknowledging a submission.');
   const [receipt] = workerReturnReceipts(ctx, { scope, submission_id });
@@ -112,26 +178,37 @@ export function receiveWorkerReturn(ctx, { scope, submission_id }) {
   return workerReturnReceipts(ctx, { scope, submission_id })[0];
 }
 
-export async function deliverWorkerReturns(ctx, { workerId, scope, submissionId, retry = false }, hasOriginal) {
-  const host = ctx.returnHost;
+export async function deliverWorkerReturns(ctx, { workerId, scope, submissionId, retry = false, transport }, hasOriginal) {
+  const host = transport ?? chatForScope(ctx, scope);
   if (!host) return;
   const rows = ctx.db.prepare(`${SELECT_RETURNS}
     WHERE (? IS NULL OR w.worker_id=?) AND (? IS NULL OR w.scope=?) AND (? IS NULL OR r.submission_id=?)
-    AND b.host_kind=? AND b.host_target=?
+    AND h.host_kind=?
     AND (r.delivery_state='pending' OR (?=1 AND r.delivery_state='retryable')) AND r.received_at IS NULL
     ORDER BY r.rowid`).all(workerId ?? null, workerId ?? null, scope ?? null, scope ?? null,
-    submissionId ?? null, submissionId ?? null, host.kind, host.target, Number(retry));
+    submissionId ?? null, submissionId ?? null, host.kind, Number(retry));
 
   for (const row of rows) {
-    if (!hasOriginal(row)) continue;
+    if (!hasOriginal(row) || (row.host_target !== host.target && !host.canSendTo?.(row.host_target))) continue;
     // Reserve before crossing into a host that accepts no idempotency key.
-    const claim = ctx.db.prepare(`UPDATE worker_returns SET delivery_state='unknown',
-      delivery_detail='host_enqueue_unconfirmed' WHERE submission_id=? AND delivery_state=? AND received_at IS NULL`)
-      .run(row.submission_id, row.delivery_state);
-    if (!claim.changes) continue;
+    ctx.db.exec('BEGIN IMMEDIATE');
+    try {
+      const claim = ctx.db.prepare(`UPDATE worker_returns SET delivery_state='unknown',
+        delivery_detail='host_enqueue_unconfirmed' WHERE submission_id=? AND delivery_state=? AND received_at IS NULL
+        AND EXISTS (SELECT 1 FROM controllers c JOIN controller_return_hosts h USING(scope,controller_id,claimed_at)
+          WHERE scope=? AND controller_id=? AND claimed_at=? AND host_kind=? AND host_target=?)`)
+        .run(row.submission_id, row.delivery_state, row.scope, row.current_controller_id, row.route_epoch, row.host_kind, row.host_target);
+      if (claim.changes) ctx.db.prepare('INSERT OR REPLACE INTO worker_notice_targets VALUES (?,?)')
+        .run(row.submission_id, row.current_controller_id);
+      ctx.db.exec('COMMIT');
+      if (!claim.changes) continue;
+    } catch (error) {
+      ctx.db.exec('ROLLBACK');
+      throw error;
+    }
     let result;
     try {
-      result = await host.send(publicReceipt(row, host));
+      result = await host.send(publicReceipt(row, host), row.host_target);
     } catch {
       result = 'unknown';
     }

@@ -4,13 +4,13 @@ import path from 'node:path';
 import { getLearningStatus, triggerAutoLearning } from './auto-learn.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 import { fileText, securePath } from './ui/fs-api.mjs';
-import { postMessage, readReturnReceipts } from './board.mjs';
+import { postMessage, readReturnReceipts, sendBoardReturns } from './board.mjs';
 import { ensureRuntimeLayout, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { selectInjectedLearnings } from './learning.mjs';
-import { resolveRoleSkills } from './skills.mjs';
+import { controllerBrief, resolveRoleSkills } from './skills.mjs';
 import { ensureTaskActiveOnClaim, getTaskLifecycle } from './task-lifecycle.mjs';
 import { uninitializedGuidance } from './workspace-init.mjs';
-import { bindControllerReturnHost } from './worker-returns.mjs';
+import { bindControllerReturnHost, requestChatBinding } from './worker-returns.mjs';
 
 function projectRuleStatus(project) {
   const describe = filePath => (filePath ? { path: filePath, exists: existsSync(filePath) } : null);
@@ -55,6 +55,13 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
       item.learnings = selectInjectedLearnings(ctx, { scope: item.scope, role: 'all', limit: 12 });
       item.learning_state = getLearningStatus(ctx, item.scope);
       item.lifecycle = getTaskLifecycle(ctx, item.scope);
+      if (ctx.localLeases?.has(item.scope)) {
+        const lease = ctx.localLeases.get(item.scope);
+        const live = ctx.db.prepare('SELECT controller_id,claimed_at,host_kind FROM controller_return_hosts WHERE scope=?').get(item.scope);
+        item.chat_route_status = live?.controller_id === lease.controllerId && live.claimed_at === lease.claimedAt
+          ? (live.host_kind === 'pending_codex_shell' ? 'requires_chat_shell' : 'bound') : 'superseded';
+      }
+      item.controller_brief = controllerBrief(ctx.config);
       item.skills_loaded = resolveRoleSkills(ctx.config, {
         role: 'controller',
         projectName: item.project,
@@ -97,6 +104,7 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
     recent_workers: recentWorkers,
     parked,
     board_head_seq: headRow?.head_seq ?? 0,
+    controller_brief: controllerBrief(ctx.config),
     project_rules: projectRuleStatus(project),
     status: activeWorkers.length > 0 ? 'workers_active' : controller ? 'claimed' : 'unclaimed',
   };
@@ -132,16 +140,35 @@ export function claimController(ctx, { scope, engine, controller_id, member_work
     ? `Controller claimed by ${engine.trim()} (${nextId})${cleanNote ? `: ${cleanNote}` : '.'}`
     : `${engine.trim()}（${nextId}）已接任主控${cleanNote ? `：${cleanNote}` : '。'}`;
 
-  ctx.db.prepare(
-    `INSERT INTO controllers (scope, controller_id, engine, note, claimed_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(scope) DO UPDATE SET
-       controller_id = excluded.controller_id,
-       engine = excluded.engine,
-       note = excluded.note,
-       claimed_at = excluded.claimed_at`
-  ).run(scope, nextId, engine.trim(), cleanNote, claimedAt);
-  if (!member_worker_id && diskScope(scope)) bindControllerReturnHost(ctx, scope, nextId, claimedAt);
+  let chatBinding;
+  ctx.db.exec('BEGIN IMMEDIATE');
+  try {
+    ctx.db.prepare(
+      `INSERT INTO controllers (scope, controller_id, engine, note, claimed_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(scope) DO UPDATE SET
+         controller_id = excluded.controller_id,
+         engine = excluded.engine,
+         note = excluded.note,
+         claimed_at = excluded.claimed_at`
+    ).run(scope, nextId, engine.trim(), cleanNote, claimedAt);
+    ctx.db.prepare('DELETE FROM controller_return_hosts WHERE scope=?').run(scope);
+    if (!member_worker_id && diskScope(scope)) bindControllerReturnHost(ctx, scope, nextId, claimedAt);
+    if (!member_worker_id && diskScope(scope) && !ctx.returnHost && ctx.allowShellBinding) {
+      chatBinding = requestChatBinding(ctx, scope, nextId, claimedAt);
+    }
+    if (diskScope(scope)) {
+      // Older runners filter on the stored destination. Invalidate their old route on takeover.
+      const route = member_worker_id ? null : ctx.returnHost;
+      ctx.db.prepare(`UPDATE worker_return_bindings SET host_kind=?, host_target=?
+        WHERE host_kind IS NOT NULL AND worker_id IN (SELECT worker_id FROM workers WHERE scope=?)`)
+        .run(route?.kind ?? 'awaiting_controller', route?.target ?? null, scope);
+    }
+    ctx.db.exec('COMMIT');
+  } catch (error) {
+    ctx.db.exec('ROLLBACK');
+    throw error;
+  }
   const field=(v,limit)=>typeof v==='string'&&v.trim()?v.trim().slice(0,limit):null;
   if (!member_worker_id) ctx.db.prepare('INSERT OR REPLACE INTO member_runtime(scope,actor_id,model,effort,assignment) VALUES(?,?,?,?,?)')
     .run(scope,nextId,field(model,96),field(reasoning_effort,48),field(assignment,220));
@@ -152,6 +179,32 @@ export function claimController(ctx, { scope, engine, controller_id, member_work
   ).run(scope, nextId, announcement, claimedAt);
   if (diskScope(scope)) ensureTaskActiveOnClaim(ctx, scope);
 
+  if (diskScope(scope) && (ctx.returnHost || chatBinding) && !member_worker_id) {
+    ctx.returnObservers ??= new Map();
+    clearInterval(ctx.returnObservers.get(scope));
+    let sending = false;
+    const flush = async () => {
+      if (sending) return;
+      sending = true;
+      try {
+        const registered = ctx.db.prepare('SELECT controller_id, claimed_at FROM controllers WHERE scope=?').get(scope);
+        if (registered?.controller_id !== nextId || registered.claimed_at !== claimedAt) {
+          clearInterval(ctx.returnObservers.get(scope));
+          ctx.returnObservers.delete(scope);
+          return;
+        }
+        await sendBoardReturns(ctx, {scope});
+      } catch (error) {
+        console.error('[goalos-mcp] Controller return check failed:', error.message);
+      } finally {
+        sending = false;
+      }
+    };
+    const timer = setInterval(flush, 2000);
+    timer.unref();
+    ctx.returnObservers.set(scope, timer);
+    void flush();
+  }
   const snapshot = readHandoff(ctx, { scope });
   const count = snapshot.active_workers.length;
   const warning = count > 0
@@ -161,7 +214,9 @@ export function claimController(ctx, { scope, engine, controller_id, member_work
     : null;
 
   return {
-    claimed: true,
+    claimed: !chatBinding,
+    controller_registered: true,
+    chat_binding: chatBinding ?? {status: ctx.returnHost && !member_worker_id ? 'bound' : 'board_only'},
     ...snapshot,
     previous_controller: previousController,
     warning,

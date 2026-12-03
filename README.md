@@ -58,9 +58,9 @@ node --experimental-sqlite bin/goalos-mcp.mjs new-task 示例项目 新任务 --
 
 ## 本机工位交稿通知
 
-本机 Codex 会话可通过公开的 `codex queue` 收到工位交稿通知。为控制器 MCP 启动环境启用 `GOALOS_CODEX_QUEUE=1`，由宿主传入真实的 `CODEX_THREAD_ID`，并确保原生 `codex` 可执行（必要时设置 `GOALOS_CODEX_QUEUE_COMMAND`）。`claim_controller` 将当次租约与会话绑定，随后派发的工位沿用此回传目标，单次派单可传 `notify_origin:false`。交稿会请求向原会话排队并尝试恢复；队列确认只表示宿主接单，主控实读后再登记收件。缺少绑定时回执显示待投，投递结果不明时保留原件供核查。工位直接写旧式 Markdown 仍可在原板阅读。
+本机 Codex 会话可通过公开的 `codex queue` 收到工位交稿通知。为控制器 MCP 启动环境启用 `GOALOS_CODEX_QUEUE=1`，由认领聊天的命令行环境提供真实的 `CODEX_THREAD_ID`，并确保原生 `codex` 可执行（必要时设置 `GOALOS_CODEX_QUEUE_COMMAND`）。`claim_controller` 将当次租约与会话绑定，派单先核对认领会话，交稿按工单的现任主控投递，单次派单可传 `notify_origin:false`。交稿会请求向现任主控会话排队并尝试恢复；队列确认只表示宿主接单，主控实读后再登记收件。要求聊天回传但尚未绑定时，派单会在启动前返回错误，投递结果不明时保留原件供核查。工位直接写旧式 Markdown 仍可在原板阅读。
 
-在按白名单传环境变量的 Codex MCP 配置中，用 `env_vars` 允许 `CODEX_THREAD_ID` 和 `GOALOS_WORKER_RETURN_PROOF` 从启动进程传入。工位证明由 GoalOS 按次生成。聊天正在作答时，排队通知可以在当前答复结束后才进入原聊天。
+在按白名单传环境变量的 Codex MCP 配置中，用 `env_vars` 允许 `CODEX_THREAD_ID` 和 `GOALOS_WORKER_RETURN_PROOF` 从启动进程传入。交互式 MCP 的启动环境可能来自父聊天；认领时在本聊天的 shell 执行返回的一次性 `attach-chat` 参数并回读，完成可核验绑定。工位证明由 GoalOS 按次生成。聊天正在作答时，排队通知可以在当前答复结束后才进入原聊天。
 
 ## 可选 GitHub 回传通道
 
