@@ -1,5 +1,85 @@
 # Optional GitHub receipt transport
 
+This transport is **opt-in**: if neither `github-messaging.json` nor `github-review.json` exists beside your active `config.json` (typically `~/.goalos/`), the local watcher stays completely offline for GitHub.
+
+## Quick setup (bring your own GitHub repository)
+
+No shared backend or hosted service is required. Any private GitHub repository you own can serve as the hub.
+
+### Prerequisites and boundary
+
+1. Install and authenticate the GitHub CLI locally (`gh auth login`) with read/write access to your hub repository. Do **not** store tokens or private keys in binding files or repositories.
+2. Create or choose a private GitHub repository (for example `owner/goalos-hub`, branch `main`).
+3. Create or locate the target local task in your GoalOS workspace, then run `handoff` to obtain its exact `project`, `task`, and `scope` values (`task` must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$`).
+4. **Remote writer responsibility**: GoalOS only polls GitHub, validates envelopes, indexes accepted records into local SQLite, and publishes immutable receipts back to `outbox`. Setting up the remote producer (such as an external agent with GitHub connector access, a reviewer script holding the Ed25519 private key, or CI) is up to the operator.
+
+### Option 1: Scoped message inbox (`github-messaging.json`)
+
+1. Copy [templates/github-messaging.example.json](../templates/github-messaging.example.json) to `~/.goalos/github-messaging.json`.
+2. Fill in `repo`, `branch`, `project`, `task`, `scope`, `sender`, `recipient`, `inbox` (`messaging/inbox/goalos/<channel>`), and `outbox` (`messaging/outbox/goalos/<channel>`).
+3. Prepare an approved UTF-8 JSON envelope (for example a connectivity echo):
+
+```json
+{
+  "schema_version": 1,
+  "message_id": "DEMO-ECHO-001",
+  "task_id": "demo-task",
+  "from": "remote-reviewer",
+  "to": "goalos",
+  "type": "task",
+  "created_at": "2026-12-03T00:00:00Z",
+  "payload": "transport-echo-v1",
+  "payload_hash": "3daec66438a8d4f4f822cba64b4d3e2af6ea544dd224772ca187b5c39863436e"
+}
+```
+
+   Compute `payload_hash` as the lowercase SHA-256 of the UTF-8 `payload` string, and add the lowercase SHA-256 of the **exact committed UTF-8 file bytes** (including any trailing newline) to `grants` in `~/.goalos/github-messaging.json`:
+
+```sh
+node -e "import('node:crypto').then(async ({createHash})=>{const fs=await import('node:fs');console.log(createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));})" envelope.json
+```
+
+4. Commit that file to `<inbox>/DEMO-ECHO-001.json` in your hub repo and start a writable GoalOS workbench/watcher.
+5. After the poll interval, receipts appear at `<outbox>/DEMO-ECHO-001-received.json` and `<outbox>/DEMO-ECHO-001-completed.json`, and `handoff` for that task includes the `github_messages` list.
+
+### Option 2: Signed append-only review log (`github-review.json`)
+
+1. Generate an Ed25519 key pair locally (keep `reviewer-private.pem` strictly on the signing side, outside the repo and outside `~/.goalos/github-review.json`):
+
+```sh
+node -e "import('node:crypto').then(async ({generateKeyPairSync})=>{const fs=await import('node:fs');const {publicKey,privateKey}=generateKeyPairSync('ed25519');fs.writeFileSync('reviewer-public.pem',publicKey.export({type:'spki',format:'pem'}));fs.writeFileSync('reviewer-private.pem',privateKey.export({type:'pkcs8',format:'pem'}));})"
+```
+
+2. Copy [templates/github-review.example.json](../templates/github-review.example.json) to `~/.goalos/github-review.json` and fill in `repo`, `branch`, `project`, `task`, `scope`, `sender`, `recipient`, `sourceThread`, `sourceGeneration` (`1` for the initial thread), `reviewerPublicKey` (the SPKI PEM string), `review` (`projectId`, `id`, `version`, `ref`, and the exact SHA-256 of the reviewed artifact bytes), `inbox` (`reviews/<projectId>/<id>/events.jsonl`), and `outbox` (`messaging/outbox/goalos/<id>`). Keep `grants` as `[]`.
+3. Optionally store companion human/agent recovery files beside `events.jsonl` in the hub repo (`brief.md`, `current.md`, and `README.md` pinning the artifact SHA-256 and checkpoint sequence).
+4. Each line appended to `reviews/<projectId>/<id>/events.jsonl` must be a single-line UTF-8 JSON envelope followed by `\n` (LF), with `type: "review_increment"` and `payload` set to a JSON string containing:
+
+```json
+{
+  "project_id": "example",
+  "review_id": "review-001",
+  "task_id": "demo-task",
+  "reviewer": "remote-reviewer",
+  "source_thread": "replace-with-authorized-thread-id",
+  "source_generation": 1,
+  "event_id": "observation-1",
+  "sequence": 1,
+  "created_at": "2026-12-03T00:00:00Z",
+  "artifact_ref": "docs/tasks/demo-task/deliverable.md",
+  "artifact_version": "v1",
+  "artifact_hash": "<64-hex-sha256-of-artifact-bytes>",
+  "finding": "Summary of observation",
+  "decision": "comment",
+  "evidence_refs": ["docs/tasks/demo-task/deliverable.md#L1"]
+}
+```
+
+   Sign the envelope by sorting all top-level keys except `signature`, serializing with `JSON.stringify` (no whitespace), and signing those UTF-8 bytes with Ed25519 (`base64` encoded into `signature`).
+
+---
+
+## Protocol specification
+
 The existing board watcher reads optional bindings beside the active GoalOS configuration. `github-messaging.json` enables the message inbox. The watcher uses the existing GoalOS SQLite connection and watcher lease. It runs the authenticated GitHub CLI with argument arrays. Keep access tokens out of the binding. Incoming messages carry no authority to change local facts or publication permissions.
 
 The binding selects repo, branch, inbox, outbox, task, project, GoalOS scope, sender, recipient, intervalSeconds, and grants. Grant entries are SHA-256 digests of approved complete UTF-8 envelope bytes. Optional review grants use reviewerPublicKey (Ed25519 public PEM), sourceThread, and reviews (id, version, sha256). Unsigned messages outside the digest allowlist are rejected. A source thread name alone cannot authenticate anyone.

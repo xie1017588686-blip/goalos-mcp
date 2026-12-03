@@ -1,0 +1,23 @@
+{
+  "repo": "owner/goalos-hub",
+  "branch": "main",
+  "inbox": "reviews/example/review-001/events.jsonl",
+  "outbox": "messaging/outbox/goalos/review-001",
+  "project": "example",
+  "task": "demo-task",
+  "scope": "p-replace-with-handoff-scope/t-replace-with-task-scope",
+  "sender": "remote-reviewer",
+  "recipient": "goalos",
+  "intervalSeconds": 120,
+  "grants": [],
+  "sourceThread": "replace-with-authorized-thread-id",
+  "sourceGeneration": 1,
+  "reviewerPublicKey": "-----BEGIN PUBLIC KEY-----\nREPLACE_WITH_ED25519_PUBLIC_KEY_PEM\n-----END PUBLIC KEY-----\n",
+  "review": {
+    "projectId": "example",
+    "id": "review-001",
+    "version": "v1",
+    "ref": "docs/tasks/demo-task/deliverable.md",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}
