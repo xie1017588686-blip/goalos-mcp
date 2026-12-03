@@ -1,13 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 import { createContext } from '../src/db.mjs';
 
 export const fixturePrefix = '.goalos-test-';
 export const scope = 'sample/task';
 
 export function createFixture(t, { engines = {}, lang } = {}) {
-  const root = mkdtempSync(fileURLToPath(new URL(fixturePrefix, import.meta.url)));
+  const root = mkdtempSync(path.join(tmpdir(), fixturePrefix));
   const projectRoot = path.join(root, 'sample');
   const configPath = path.join(root, 'config.json');
   let ctx;
@@ -16,7 +16,7 @@ export function createFixture(t, { engines = {}, lang } = {}) {
     try {
       ctx?.close();
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   });
 

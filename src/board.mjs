@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { getPendingLearningPayload, isAcceptanceMessage, triggerAutoLearning } from './auto-learn.mjs';
 import { ensureRuntimeLayout, isPathInside, preferredLayoutFile, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 import { securePath, fileText } from './ui/fs-api.mjs';
+import { confirmSubmission, deliverWorkerReturns, makeSubmissionId, receiveWorkerReturn, reserveSubmission, workerReturnIdentity, workerReturnReceipts } from './worker-returns.mjs';
 
 function diskBoard(ctx, scope, write = false, processNote = false) {
   const item = findWorkspaceItem(ctx.config, scope);
@@ -16,14 +17,75 @@ function diskBoard(ctx, scope, write = false, processNote = false) {
   return securePath(workspaceRoots(ctx.config), path.join(item.directory, fileName), { write });
 }
 
-function appendNote(target,sender,body) {
+function appendNote(target,sender,body, { createdAt = new Date().toISOString(), durable = false } = {}) {
   const fd = openSync(target, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW || 0), 0o600);
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || st.nlink !== 1) throw new Error('Expected a regular, unshared task file.');
     const safeSender=String(sender).replace(/[\r\n]/g,' ');
-    writeFileSync(fd,'\n'+new Date().toISOString()+' · '+safeSender+'\n'+body+'\n');
+    writeFileSync(fd,'\n'+createdAt+' · '+safeSender+'\n'+body+'\n');
+    if (durable) fsyncSync(fd);
   } finally { closeSync(fd); }
+}
+
+const postMarker = /^<!-- goalos:post ([A-Za-z0-9_-]+) -->$/;
+
+function diskBoardPosts(lines) {
+  const posts = new Map();
+  for (const [index, line] of lines.entries()) {
+    const marker = line.match(postMarker);
+    if (!marker) continue;
+    try {
+      const { body_lines, body_sha256, ...fields } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8'));
+      if (!Number.isSafeInteger(body_lines) || body_lines < 1 || body_lines >= index) continue;
+      const start = index - body_lines;
+      if (lines[start - 1] !== fields.created_at + ' · ' + fields.sender) continue;
+      const body = lines.slice(start, index).join('\n');
+      if (createHash('sha256').update(body).digest('hex') !== body_sha256) continue;
+      posts.set(start, { ...fields, post_text: body });
+    } catch {
+      // Raw Markdown precedes structured posts and can contain arbitrary text.
+    }
+  }
+  return posts;
+}
+
+function boardLines(file) {
+  const lines = fileText(file, Infinity).split(/\r?\n/);
+  if (!lines.at(-1)) lines.pop();
+  return lines;
+}
+
+function artifactInTask(directory, artifactPath) {
+  if (typeof artifactPath !== 'string' || !artifactPath.trim()) throw new Error('Expected a task artifact path.');
+  const candidate = securePath([directory], path.resolve(directory, artifactPath));
+  const fd = openSync(candidate, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error('Expected a regular, unshared task artifact.');
+    const hash = createHash('sha256');
+    const chunk = Buffer.alloc(64 * 1024);
+    let length;
+    while ((length = readSync(fd, chunk)) > 0) hash.update(chunk.subarray(0, length));
+    const after = fstatSync(fd);
+    if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw new Error('Artifact changed while it was read.');
+    return { path: candidate, sha: hash.digest('hex') };
+  } finally { closeSync(fd); }
+}
+
+export function postWorkerMessage(ctx, proof, args) {
+  const worker = workerReturnIdentity(ctx, proof);
+  const kind = args.kind ?? 'note';
+  if (args.scope !== worker.scope || (args.worker_id !== undefined && args.worker_id !== worker.worker_id)
+      || (args.sender !== undefined && args.sender !== worker.name)
+      || (args.sender_role !== undefined && args.sender_role !== 'worker')
+      || !['note', 'submission'].includes(kind)) throw new Error('Worker board writes must match the launched worker and task.');
+  if (!['running', 'completed', 'failed'].includes(worker.status)) throw new Error('Worker cannot post in its current state.');
+  return postMessage(ctx, {
+    scope: worker.scope, sender: worker.name, sender_role: 'worker', worker_id: worker.worker_id,
+    kind, text: args.text, artifact_path: args.artifact_path,
+    artifact_caption: args.artifact_caption, artifact_kind: args.artifact_kind,
+  }, { workerBoard: worker.source_board });
 }
 
 export function recordProgress(ctx,{scope,sender,text,phase}) {
@@ -59,20 +121,70 @@ export function postMessage(ctx, {
   artifact_caption = '',
   artifact_kind = 'file',
   worker_id = null,
-}) {
+  submission_id = null,
+  review_outcome = null,
+}, { workerBoard } = {}) {
   validateScope(scope);
+  if (review_outcome !== null && (!diskScope(scope) || kind !== 'review' || !submission_id ||
+      !['accepted', 'returned'].includes(review_outcome))) {
+    throw new Error('A review outcome must refer to a submitted original on this task board.');
+  }
   if (typeof text !== 'string' || !text.trim()) {
     throw new Error('board_post requires non-empty "text".');
   }
   if (diskScope(scope)) {
     const target = diskBoard(ctx, scope, true);
-    const body = text.trim() + (artifact_path ? '\n' + String(artifact_path).replace(/[\r\n]/g, ' ') : '');
-    appendNote(target,sender,body);
-    const head_seq = readBoard(ctx, { scope }).head_seq;
-    if (isAcceptanceMessage(kind, text)) {
+    if (workerBoard && path.relative(target, workerBoard)) throw new Error('The worker source board no longer matches this task.');
+    const verifiedWorker = Boolean(workerBoard);
+    const cleanSender = String(sender || 'controller').replace(/[\r\n]/g, ' ');
+    const isSubmission = verifiedWorker && kind === 'submission';
+    if (submission_id !== null) {
+      if (kind !== 'review' || !['controller', 'owner'].includes(sender_role)) throw new Error('Only controller reviews can link a submission.');
+      const [receipt] = workerReturnReceipts(ctx, { scope, submission_id });
+      if (!receipt || receipt.delivery_state === 'board_write_unknown' || (worker_id && worker_id !== receipt.worker_id)) {
+        throw new Error('Review does not match a confirmed submission in this scope.');
+      }
+      worker_id = receipt.worker_id;
+    }
+    const artifact = verifiedWorker && artifact_path !== undefined
+      ? artifactInTask(path.dirname(target), artifact_path)
+      : null;
+    const originalPath = artifact?.path ?? artifact_path ?? null;
+    const visiblePath = artifact_path ? String(artifact_path).replace(/[\r\n]/g, ' ') : '';
+    const body = text + (visiblePath ? '\n' + visiblePath : '');
+    const fields = {
+      sender: cleanSender, sender_role, kind, worker_id, submission_id,
+      ...(review_outcome && { review_outcome }),
+      artifact_path: originalPath, artifact_sha256: artifact?.sha ?? null,
+      artifact_relative_path: artifact ? path.relative(path.dirname(target), artifact.path).split(path.sep).join('/') : null,
+      artifact_caption, artifact_kind: originalPath ? artifact_kind : null,
+      board_path: target, verified_worker: verifiedWorker,
+    };
+    const createdAt = new Date().toISOString();
+    if (isSubmission) {
+      fields.submission_id = makeSubmissionId(scope, [fields, text]);
+      const id = fields.submission_id;
+      if (!reserveSubmission(ctx, { submissionId: id, workerId: worker_id, board: target, createdAt })) {
+        recoverBoardReturns(ctx, scope, [id]);
+        return { scope, board: target, head_seq: existsSync(target) ? boardLines(target).length : 0,
+          ...fields, ...workerReturnReceipts(ctx, { scope, submission_id: id })[0] };
+      }
+    }
+    const normalized = body.replace(/\r\n/g, '\n');
+    const metadata = {
+      ...fields, created_at: createdAt, body_lines: normalized.split('\n').length,
+      body_sha256: createHash('sha256').update(normalized).digest('hex'),
+    };
+    const structured = kind !== 'note' || worker_id || artifact_path;
+    const footer = structured ? '\n<!-- goalos:post ' + Buffer.from(JSON.stringify(metadata)).toString('base64url') + ' -->' : '';
+    appendNote(target, cleanSender, body + footer, { createdAt, durable: isSubmission });
+    if (isSubmission) confirmSubmission(ctx, fields.submission_id);
+    const head_seq = boardLines(target).length;
+    if (!verifiedWorker && isAcceptanceMessage(kind, text)) {
       triggerAutoLearning(ctx, { scope, trigger_source: 'acceptance', context_note: text.trim().slice(0, 500) });
     }
-    return { scope, board: target, head_seq };
+    const [receipt] = isSubmission ? workerReturnReceipts(ctx, { scope, submission_id: fields.submission_id }) : [];
+    return { scope, board: target, head_seq, ...fields, ...receipt };
   }
   const project = resolveProject(ctx.config, scope);
   ensureRuntimeLayout(ctx.config, project.id);
@@ -111,10 +223,12 @@ export function readBoard(ctx, { scope, since = 0, limit = 50 }) {
   const safeSince = Number.isFinite(Number(since)) && Number(since) >= 0 ? Math.floor(Number(since)) : 0;
   const safeLimit = Number.isFinite(Number(limit)) ? Math.min(200, Math.max(1, Math.floor(Number(limit)))) : 50;
   if (diskScope(scope)) {
-    const lines = fileText(diskBoard(ctx, scope)).split(/\r?\n/);
-    if (!lines.at(-1)) lines.pop();
+    const lines = boardLines(diskBoard(ctx, scope));
+    const posts = diskBoardPosts(lines);
     return { scope, since: safeSince, head_seq: lines.length,
-      messages: lines.slice(safeSince, safeSince + safeLimit).map((text, i) => ({ scope, seq: safeSince + i + 1, text })) };
+      messages: lines.slice(safeSince, safeSince + safeLimit).map((text, i) => ({
+        scope, seq: safeSince + i + 1, text, ...posts.get(safeSince + i),
+      })) };
   }
   resolveProject(ctx.config, scope);
 
@@ -138,6 +252,68 @@ export function readBoard(ctx, { scope, since = 0, limit = 50 }) {
     head_seq: headRow?.head_seq ?? 0,
     messages,
   };
+}
+
+function recoverBoardReturns(ctx, scope, ids) {
+  const target = diskBoard(ctx, scope, true);
+  if (!existsSync(target)) return;
+  const posts = diskBoardPosts(boardLines(target));
+  for (const id of ids) {
+    const [receipt] = workerReturnReceipts(ctx, { scope, submission_id: id });
+    if (receipt?.delivery_state !== 'board_write_unknown') continue;
+    if ([...posts.values()].some(post => isOriginalSubmission(post, receipt, target))) confirmSubmission(ctx, id);
+  }
+}
+
+function isOriginalSubmission(post, receipt, target) {
+  return post.kind === 'submission' && post.verified_worker && post.submission_id === receipt.submission_id
+    && post.worker_id === receipt.worker_id && post.created_at === receipt.created_at
+    && post.board_path === target && receipt.board_path === target;
+}
+
+export function readReturnReceipts(ctx, args, knownItem) {
+  validateScope(args.scope);
+  if (!diskScope(args.scope)) return { scope: args.scope, receipts: [] };
+  const item = knownItem ?? findWorkspaceItem(ctx.config, args.scope);
+  if (!item.directory || item.scope !== args.scope) throw new Error('Unknown task board.');
+  const receipts = workerReturnReceipts(ctx, args);
+  const candidate = path.join(item.directory, item.board_file ?? preferredLayoutFile(ctx.config, 'board'));
+  const target = receipts.length && existsSync(candidate) ? diskBoard(ctx, args.scope) : null;
+  const posts = target ? diskBoardPosts(boardLines(target)) : new Map();
+  return {
+    scope: args.scope, receipts: receipts.map(receipt => {
+      const events = [...posts.entries()].filter(([, post]) =>
+        post.submission_id === receipt.submission_id && post.worker_id === receipt.worker_id);
+      const original = events.find(([, post]) => isOriginalSubmission(post, receipt, target));
+      const reviews = events.filter(([, post]) => post.kind === 'review')
+        .map(([line, post]) => ({ ...post, seq: line + 1 }));
+      return { ...receipt, original: original ? { ...original[1], seq: original[0] + 1 } : null, reviews };
+    }),
+  };
+}
+
+export function sendBoardReturns(ctx, options) {
+  return deliverWorkerReturns(ctx, options, row => {
+    try {
+      diskBoard(ctx, row.scope, true);
+      return Boolean(readReturnReceipts(ctx, row).receipts[0]?.original);
+    } catch {
+      return false;
+    }
+  });
+}
+
+export async function actOnReturn(ctx, { scope, submission_id, action }) {
+  if (typeof submission_id !== 'string' || !/^sub_[0-9a-f]{64}$/.test(submission_id)) {
+    throw new Error('A valid submission_id is required.');
+  }
+  if (!['receive', 'deliver'].includes(action)) throw new Error('Unknown return action.');
+  const before = readReturnReceipts(ctx, { scope, submission_id }).receipts[0];
+  if (!before?.original) throw new Error('Cannot locate the original submission on this task board.');
+  recoverBoardReturns(ctx, scope, [submission_id]);
+  if (action === 'receive') receiveWorkerReturn(ctx, { scope, submission_id });
+  else await sendBoardReturns(ctx, { scope, submissionId: submission_id, retry: true });
+  return readReturnReceipts(ctx, { scope, submission_id });
 }
 
 export async function waitBoard(ctx, { scope, since = 0, timeout_sec = 120, poll_ms = 250 }) {

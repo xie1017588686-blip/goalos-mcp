@@ -1,45 +1,172 @@
 import { taskRoutes } from './seat-routes.mjs';
-import { fileText, securePath } from './ui/fs-api.mjs';
+import { lstatSync } from 'node:fs';
+import path from 'node:path';
+import { matchLayoutFile, workspaceRoots } from './config.mjs';
+import { fileText, securePath, TEXT_LIMIT } from './ui/fs-api.mjs';
 
 const parts = line => line.split(/[|｜]/).map(s=>s.trim());
 const cleanFile = s => s?.replace(/^《|》$/g,'').trim();
 const fileIn = text => text.match(/《([^《》]+\.md)》/i)?.[1];
 const seatPattern = '[\\p{L}\\p{N}_-]+';
 const receipt = new RegExp('^('+seatPattern+')(接单|交稿|回稿|回传|阻塞|退役|签收)[｜|：:](.*)$','u');
+const verdictPattern = /^(?:主控验收|独审验收|验收|Review)\s*[｜|]\s*(通过|退回|重开|accepted|returned|reopened)\s*(?:[｜|]\s*(.+)|$)/i;
+const verdictState = text => ({通过:'accepted',退回:'returned',重开:'reopened'})[text] ?? text.toLowerCase();
 
-// Display the author's list in its own order. Only explicit checkmarks carry a completion claim.
-export function planSteps(source, text, isBrief=false) {
-  const rows=[];
-  const byStep=new Map();
-  let inPlan=isBrief, fence='', section='', author='';
-  for(const line of text.split(/\r?\n/)){
-    const marker=line.match(/^\s*(`{3,}|~{3,})/);
-    if(marker){if(!fence)fence=marker[1];else if(marker[1].startsWith(fence))fence='';continue;}
-    if(fence)continue;
-    const signed=line.match(/^\d{4}-\d\d-\d\dT\S+ · (.+)$/);
-    if(signed){author=signed[1];inPlan=false;continue;}
-    const heading=line.match(/^#{1,6}\s+(.+)/);
-    if(heading){
-      section=heading[1].trim();
-      inPlan=/步骤|执行计划|任务清单|工作清单|分工|实施计划|执行顺序|任务书|\b(steps|plan|assignments|brief|checklist)\b/i.test(heading[1]);
+const planHeading = /^(?:(当前|现行|最新|本轮)\s*)?(?:执行步骤|任务步骤|步骤|执行计划|任务计划|实施计划|计划|任务清单|工作清单|执行顺序|steps|plan|checklist)$/iu;
+const englishPlan = /^(current|latest)\s+(steps|plan|checklist)$/i;
+const historicalHeading = /^(?:历史|旧(?:版|任务|步骤|计划|清单)|往期|已归档|归档|工位|子(?:任务|工位)|history\b|historical\b|old\b|archived\b|worker\b|subtask\b)/iu;
+const historicalPlan = /^(?:历史|旧版?|往期|归档|(?:archived|historical|old)\s+)\s*(.+)$/iu;
+const planRow = /^\s{0,3}(?:(\d+)[.、)）]\s*|([①-⑳])\s*|[-*+]\s+)(?:\[([ xX])\]\s*)?(\S.*)$/u;
+const signedRecord = /^(?:#{1,6}\s+)?(\d{4}-\d\d-\d\dT\S+)\s+·\s+(.+)$/u;
+
+function taskPlans(source, text, { brief = false, controllers = new Set(), truncated = false } = {}) {
+  const plans = [], headings = [];
+  let record = null, plan = null, fence = '', goalLine = '';
+  function open(section, anchor, authority, named = false) {
+    plan = { source, section, anchor, authority, named, time: record?.time ?? null, goalLine, steps: [] };
+    plans.push(plan);
+  }
+  if (brief) open('', '', 'brief');
+  for (const line of text.split(/\r?\n/)) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence)) fence = '';
       continue;
     }
-    if(!inPlan)continue;
-    const step=line.match(/^\s{0,3}(?:(\d+)[.、)）]\s*|[-*]\s+(?=\[[ xX]\]))(?:\[([ xX])\]\s*)?(\S.*)$/u);
-    if(step){
-      const row={source,section,number:step[1]||'',checked:step[2]===undefined?null:step[2]!==' ',title:step[3].trim(),author};
-      const key=JSON.stringify([author,section,row.number,row.title]);
-      const prior=byStep.get(key);
-      if(prior && author && row.checked!==null)prior.checked=row.checked;
-      else {rows.push(row);byStep.set(key,row);}
+    if (fence) continue;
+    const signed = line.match(signedRecord);
+    if (signed && Number.isFinite(Date.parse(signed[1]))) {
+      const author = signed[2].split(/\s+→/u)[0].trim().replace(/^@/u, '');
+      const controller = controllers.has(author) ||
+        /^(?:controller|主控)(?:\s*\([^)]*\))?$|(?:\s+主控|[（(][^）(),，]*主控[）)])$/iu.test(author);
+      record = { time: signed[1], controller };
+      headings.length = 0;
+      plan = null;
+      goalLine = '';
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*$/u);
+    if (heading) {
+      const [, marks, title] = heading;
+      const section = title.replace(/[：:]\s*$/u, '').trim();
+      const planName = section.match(historicalPlan)?.[1] ?? section;
+      const named = planName.match(planHeading) ?? planName.match(englishPlan);
+      while (headings.at(-1)?.level >= marks.length) headings.pop();
+      const historical = historicalHeading.test(section) || headings.at(-1)?.historical;
+      headings.push({ level: marks.length, historical });
+      plan = null;
+      const explicit = named?.[1] && named[1] !== '本轮';
+      if (named) {
+        const authority = historical || (record && !record.controller) ? 'history'
+          : brief ? 'brief'
+          : explicit && (record || (!truncated && marks.length <= 2)) ? 'current'
+          : record?.controller ? 'controller' : 'history';
+        open(section, line, authority, true);
+      } else if (brief && marks.length === 1 && !historical && !record) {
+        open(section, line, 'brief');
+      }
+      continue;
+    }
+    if ((brief || record?.controller || !record && !truncated) && !headings.at(-1)?.historical &&
+        /^\s*(?:[-*]\s+)?(?:当前目标|阶段决策(?:[（(][^）)]*[）)])?)[：:]/u.test(line)) {
+      goalLine = line;
+      if (plan) plan.goalLine = line;
+    }
+    if (!plan || !line.trim()) continue;
+    const step = line.match(planRow);
+    if (step && (step[1] || step[2] || step[3] !== undefined || plan.named)) {
+      const [, number, circled, mark, title] = step;
+      plan.steps.push({ source, section: plan.section, anchor: line, number: number ?? circled ?? '',
+        checked: mark === undefined ? null : mark !== ' ', title: title.trim() });
+    } else if (plan.steps.length) {
+      plan = null;
     }
   }
-  return rows;
+  return plans;
+}
+
+function plannedOutput(title) {
+  const pattern = /(?:交付|提交|补交|交稿|deliver|submit)\s*(?:[《`]([^》`]+)[》`]|\[[^\]]+\]\(([^)]+)\))/giu;
+  const files = new Set([...title.matchAll(pattern)].map(([, quoted, linked]) => quoted ?? linked));
+  return files.size === 1 ? [...files][0] : null;
+}
+
+function registerPlanFiles(item, steps) {
+  const available = new Set();
+  for (const file of new Set(steps.map(step => plannedOutput(step.title)))) {
+    if (!file || /[\\:\r\n]/u.test(file) || file.split('/').some(part => !part || part.startsWith('.'))) continue;
+    try {
+      const original = securePath([item.directory], path.resolve(item.directory, file));
+      if (!lstatSync(original).isFile()) continue;
+      available.add(file);
+      if (/\.md$/iu.test(file)) item.files[file] = original;
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code) && error.status !== 403) throw error;
+    }
+  }
+  return available;
+}
+
+function activePlan(briefPlans, processPlans) {
+  const brief = briefPlans.findLast(plan => plan.authority === 'brief' && plan.steps.length);
+  const candidates = processPlans.filter(plan => plan.authority === 'current' || !brief && plan.authority === 'controller');
+  return candidates.reduce((previous, plan) =>
+    previous?.time && plan.time && Date.parse(previous.time) > Date.parse(plan.time) ? previous : plan, null) ?? brief;
+}
+
+function structuredEvidence(receipts, file, seat, since) {
+  const current = receipts.find(receipt => receipt.original?.artifact_relative_path === file &&
+    (!seat || seat === receipt.worker_name) && since(receipt.original.created_at));
+  if (!current) return null;
+  const review = current.reviews?.findLast(post => post.review_outcome || verdictPattern.test(post.post_text ?? ''));
+  const post = review ?? current.original;
+  const verdict = review?.post_text.match(verdictPattern);
+  return {
+    kind: review?.review_outcome ?? (verdict ? verdictState(verdict[1]) : current.received_at ? 'received' : 'submitted'),
+    time: review?.created_at ?? current.original.created_at,
+    line: post.post_text?.split(/\r?\n/u)[0],
+    seat: current.worker_name,
+  };
+}
+
+function stepProgress(item, plan, outputs, available, board) {
+  const steps = plan?.steps ?? [];
+  const files = steps.map(step => plannedOutput(step.title));
+  const cutoff = Date.parse(plan?.time);
+  const since = time => !Number.isFinite(cutoff) || Date.parse(time) >= cutoff;
+  const receipts = (item.return_receipts ?? []).filter(receipt =>
+    receipt.scope === item.scope && receipt.delivery_state !== 'board_write_unknown')
+    .sort((a, b) => Date.parse(b.original?.created_at) - Date.parse(a.original?.created_at) ||
+      (b.original?.seq ?? 0) - (a.original?.seq ?? 0));
+  return steps.map((step, index) => {
+    const file = files[index];
+    const state = step.checked === null ? 'unverified' : step.checked ? 'checked' : 'pending';
+    if (!file || files.indexOf(file) !== files.lastIndexOf(file)) return { ...step, state };
+    const linked = outputs.find(output => output.file === file);
+    const structured = structuredEvidence(receipts, file, linked?.seat, since);
+    if (!linked && !structured) return { ...step, state };
+    const history = (linked?.history ?? []).filter(entry => entry.explicit !== false && since(entry.time));
+    const legacy = history.findLast(entry => ['submitted', 'accepted', 'returned', 'reopened'].includes(entry.kind));
+    const review = structured && !(legacy && Date.parse(legacy.time) > Date.parse(structured.time)) ? structured : legacy;
+    const evidence = review ?? history.findLast(entry => ['dispatch', 'running', 'blocked'].includes(entry.kind));
+    let deliveryState = 'pending';
+    if (review) {
+      deliveryState = ['submitted', 'received', 'accepted'].includes(review.kind) && !available.has(file)
+        ? 'missing' : review.kind;
+    } else if (evidence) {
+      deliveryState = linked.runId ? linked.state : ({running:'ack', blocked:'blocked'})[evidence.kind] ?? 'pending';
+    }
+    const anchor = evidence?.line?.slice(0, 180);
+    return { ...step, output: file, seat: structured?.seat ?? linked?.seat, deliveryState,
+      state: deliveryState, evidence: board && anchor ? { source: board, anchor } : null };
+  });
 }
 
 // The ledger stays in Markdown. Counts use distinct promised outputs, never number of messages or processes.
-export function taskActivity(item, brief='', routes=[]) {
+export function taskActivity(item, brief='', routes=[], available) {
   const seats=new Map(), outputs=new Map(), edges=[];
+  const hasOutput=file=>Object.hasOwn(item.files,file) || available?.has(file);
   const member=name=>{
     if(!seats.has(name))seats.set(name,{name,brief:'',last:'',state:'recorded',selectable:false});
     return seats.get(name);
@@ -53,7 +180,7 @@ export function taskActivity(item, brief='', routes=[]) {
   }
   let goal='', signed='', time='', owner=false, takeover=null;
   const bound=new Map();
-  const log=(o,kind,who,line)=>{(o.history??=[]).push({kind,who,time,line});};
+  const log=(o,kind,who,line,explicit=true)=>{(o.history??=[]).push({kind,who,time,line,explicit});};
   function add(file, title, seat, check) {
     if(!file || !seat || !title)return;
     if(!outputs.has(file))outputs.set(file,{file,title,seat,check,state:'pending',last:''});
@@ -126,26 +253,29 @@ export function taskActivity(item, brief='', routes=[]) {
         if(o.seat!==name)continue;
         const named=fileIn(body)??parts(body).map(cleanFile).find(f=>outputs.has(f));
         const linked=named || (openRuns.length===1 ? openRuns[0].file : '');
-        const related=linked ? linked===o.file : [...outputs.values()].filter(x=>x.seat===name).length===1;
+        const related=linked ? linked===o.file : s.state!=='submitted' && [...outputs.values()].filter(x=>x.seat===name).length===1;
         if(!related)continue;
-        log(o,s.state,name,line);
+        log(o,s.state,name,line,!!linked);
         if(s.state==='submitted' && o.file){
-          o.state=o.check==='submit' && Object.hasOwn(item.files,o.file)?'accepted':'submitted';
+          o.state=o.check==='submit' && hasOutput(o.file)?'accepted':'submitted';
         } else if(['running','blocked'].includes(s.state) && o.state!=='accepted')o.state=s.state;
         o.last=line;
       }
       continue;
     }
-    const verdict=line.match(/^(?:主控验收|独审验收|验收|Review)[｜|](通过|退回|accepted|returned)[｜|](.+)$/i);
+    const verdict=line.match(verdictPattern);
     const reviewer=!signed || /主控|独审|controller|coordinator|verifier|reviewer/i.test(signed) || signed===controller;
-    if(verdict && reviewer && !owner){
+    if(verdict?.[2] && reviewer && !owner){
       const file=fileIn(verdict[2])??cleanFile(parts(verdict[2])[0]);
       const o=outputs.get(file);
-      if(o){o.state=/通过|accepted/i.test(verdict[1])?'accepted':'returned';o.last=line;log(o,o.state,signed||parts(line)[0],line);}
+      if(o){
+        o.state=verdictState(verdict[1]);
+        o.last=line;log(o,o.state,signed||parts(line)[0],line);
+      }
     }
   }
   for(const o of outputs.values()){
-    if(['accepted','submitted'].includes(o.state)&&o.file&&!Object.hasOwn(item.files,o.file))o.state='missing';
+    if(['accepted','submitted'].includes(o.state)&&o.file&&!hasOutput(o.file))o.state='missing';
   }
   const lines=(item.board??'').split(/\r?\n/);
   for(const s of seats.values()){
@@ -165,7 +295,8 @@ export function taskActivity(item, brief='', routes=[]) {
       s.receipt=terminalReceipt||'';
     }
     for(const o of assigned){
-      const ownsRun=assigned.length===1 || (!!o.file && bound.get(job?.worker_id)?.file===o.file);
+      if(o.file && bound.get(job?.worker_id)?.file===o.file)o.runId=job.worker_id;
+      const ownsRun=assigned.length===1 || !!o.runId;
       if(ownsRun && ['running','blocked','pending'].includes(o.state)){
         if(executionFailed || (job?.status==='completed' && !['blocked','retired'].includes(s.state))){
           o.state=executionFailed?job.status:'no_receipt';
@@ -189,8 +320,28 @@ export function taskActivity(item, brief='', routes=[]) {
 }
 
 export function readActivity(ctx,item) {
-  const file=Object.keys(item.files).find(n=>/^(任务书|brief)(?:[-_].*)?\.md$/i.test(n));
-  const brief=file?fileText(securePath([ctx.config.workspaceRoot],item.files[file])):'';
+  const names=Object.keys(item.files);
+  const known=name=>Object.hasOwn(item.files,name) ? name : undefined;
+  const file=known(item.brief_file) ?? matchLayoutFile(ctx.config,'brief',names)
+    ?? names.find(name=>/^(任务书|brief)\.md$/i.test(name))
+    ?? names.find(name=>/^(任务书[-_]当前|brief[-_]current)\.md$/i.test(name));
+  const roots=workspaceRoots(ctx.config);
+  const brief=file?fileText(securePath(roots,item.files[file])):'';
+  const processFile=known(item.process_file) ?? matchLayoutFile(ctx.config,'process',names);
+  const board=known(item.board_file) ?? matchLayoutFile(ctx.config,'board',names);
+  const controllers=new Set([item.controller?.seat ?? item.controller?.engine].filter(Boolean));
+  const briefPlans=file?taskPlans(file,brief,{brief:true,controllers}):[];
+  const original=processFile?securePath(roots,item.files[processFile]):null;
+  const processPlans=original?taskPlans(processFile,fileText(original,TEXT_LIMIT,'head'),{controllers}):[];
+  if(original && lstatSync(original).size>TEXT_LIMIT){
+    const tail=taskPlans(processFile,fileText(original,TEXT_LIMIT,'tail'),{controllers,truncated:true});
+    for(const plan of tail){
+      if(!processPlans.some(previous=>previous.time===plan.time && previous.anchor===plan.anchor &&
+          previous.steps.length>=plan.steps.length)) processPlans.push(plan);
+    }
+  }
+  const plan=activePlan(briefPlans,processPlans);
+  const available=registerPlanFiles(item,plan?.steps ?? []);
   const routes=taskRoutes(ctx,item.scope,item.directory);
   const pids=new Map(ctx.db.prepare("SELECT worker_id,pid FROM workers WHERE scope=? AND status='running'").all(item.scope)
     .map(row=>[row.worker_id,row.pid]));
@@ -200,19 +351,24 @@ export function readActivity(ctx,item) {
     if(pid){try{process.kill(pid,0);return job;}catch{/* keep uncertain jobs out of the running count */}}
     return {...job,status:'unconfirmed'};
   });
-  const activity=taskActivity({...item,workers},brief,routes);
+  const activity=taskActivity({...item,workers},brief,routes,available);
   activity.runs=workers.map(job=>({
     id:job.worker_id, seat:job.name, state:job.status, startedAt:job.started_at, endedAt:job.ended_at,
   }));
-  const processFile=Object.keys(item.files).find(n=>/^(过程|process)\.md$/i.test(n));
-  activity.steps=file?planSteps(file,brief,true):[];
-  if(processFile)activity.steps.push(...planSteps(processFile,fileText(securePath([ctx.config.workspaceRoot],item.files[processFile]),512*1024,'tail')));
-  for(const step of activity.steps){
-    const deliver=step.title.match(/(?:交付|提交|补交|交稿|deliver|submit)\s*[《`]([^》`\n]+\.md)[》`]/i);
-    if(!deliver)continue;
-    const output=activity.outputs.find(o=>o.file===deliver[1]);
-    if(output){step.output=output.file;step.seat=output.seat;step.deliveryState=output.state;}
+  activity.steps=stepProgress(item,plan,activity.outputs,available,board);
+  for (const step of activity.steps) {
+    if (!step.evidence || !step.output || !step.seat) continue;
+    const output = activity.outputs.find(o => o.file === step.output && o.seat === step.seat);
+    if (output) {
+      output.state = step.state;
+    } else {
+      activity.outputs.push({ file: step.output, title: step.title, seat: step.seat,
+        check: 'review', state: step.state, last: step.evidence.anchor });
+    }
   }
+  activity.plan=plan?{source:plan.source,section:plan.section,anchor:plan.anchor}:null;
+  activity.historicalPlans=[...briefPlans,...processPlans].filter(previous=>previous!==plan && previous.steps.length)
+    .map(({source,section,anchor})=>({source,section,anchor}));
   const runtime=new Map(ctx.db.prepare('SELECT * FROM member_runtime WHERE scope=?').all(item.scope).map(r=>[r.actor_id,r]));
   const archived=new Map();
   for(const line of (item.process||'').split(/\r?\n/)){
@@ -230,10 +386,14 @@ export function readActivity(ctx,item) {
     m.assignment=meta?.assignment || short || m.brief?.split(/[。！？\n]/)[0] || '';
   }
   const firstParagraph=text=>text.split(/\r?\n/).find(line=>line.trim() && !/^\s*(#|[-*]|\d{4}-\d\d-\d\dT|岗位实录[｜|])/.test(line))?.trim()||'';
-  if(!activity.goal)activity.goal=firstParagraph(brief || (processFile?fileText(securePath([ctx.config.workspaceRoot],item.files[processFile]),4096,'head'):''));
+  const briefGoal=brief.match(/(?:^|[。]\s*)(?:共同目的|目标|Goal)[：:｜|]\s*([^\r\n。]+)/imu)?.[1]
+    ?? firstParagraph(brief);
+  activity.goal=briefGoal || activity.goal;
+  activity.goalDocument=plan?.goalLine ? {source:plan.source,text:plan.goalLine}
+    : file ? {source:file,text:'',fallback:activity.goal} : null;
   for(const o of activity.outputs){
     if(!Object.hasOwn(item.files,o.file) || !['submitted','accepted','returned'].includes(o.state))continue;
-    try{o.excerpt=firstParagraph(fileText(securePath([ctx.config.workspaceRoot],item.files[o.file]),2048,'head')).slice(0,360);}
+    try{o.excerpt=firstParagraph(fileText(securePath(roots,item.files[o.file]),2048,'head')).slice(0,360);}
     catch{o.excerpt='';}
   }
   return activity;

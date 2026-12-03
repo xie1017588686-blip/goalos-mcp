@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reviewLearningCandidate, triggerAutoLearning } from '../src/auto-learn.mjs';
-import { postMessage, readBoard, waitBoard } from '../src/board.mjs';
+import { postMessage, postWorkerMessage, readBoard, waitBoard } from '../src/board.mjs';
 import { scanCleanup } from '../src/cleanup.mjs';
 import { resolveConfigPath } from '../src/config.mjs';
 import { createContext } from '../src/db.mjs';
@@ -14,6 +14,7 @@ import { runMcpServer } from '../src/mcp.mjs';
 import { getWorkerStatus } from '../src/runner.mjs';
 import { createUiServer } from '../src/ui.mjs';
 import { createTaskScaffold, initWorkspace } from '../src/workspace-init.mjs';
+import { codexQueueHost, workerReturnIdentity } from '../src/worker-returns.mjs';
 
 function parseFlags(argv) {
   let configPath;
@@ -50,7 +51,7 @@ function parseJsonArg(value) {
 }
 
 function printHelp() {
-  console.log(`goalos-mcp v0.5.1
+  console.log(`goalos-mcp v0.5.2
 
 Usage:
   goalos-mcp [--config <path>] [--controller]               Start MCP stdio server
@@ -101,6 +102,10 @@ function readSubFlags(args) {
 async function main() {
   const { configPath, controllerMode, uiMode, uiReadOnly, port, positional } = parseFlags(process.argv.slice(2));
   const [command, rawArg] = positional;
+  const workerProof = process.env.GOALOS_WORKER_RETURN_PROOF;
+  if (workerProof && command && !['board-post', 'board-read', 'help'].includes(command)) {
+    throw new Error('This worker launch can only use its task board.');
+  }
 
   if (command === 'help') {
     printHelp();
@@ -144,6 +149,24 @@ async function main() {
   }
 
   const ctx = createContext(configPath);
+  if (workerProof) {
+    try {
+      const worker = workerReturnIdentity(ctx, workerProof);
+      if (!command) {
+        await runMcpServer(ctx, { workerProof });
+      } else {
+        const args = parseJsonArg(rawArg);
+        if (args.scope !== worker.scope) throw new Error('Worker can access only its launched task board.');
+        const result = command === 'board-post' ? postWorkerMessage(ctx, workerProof, args) : readBoard(ctx, args);
+        console.log(JSON.stringify(result, null, 2));
+      }
+    } finally {
+      ctx.close();
+    }
+    return;
+  }
+
+  if (controllerMode) ctx.returnHost = codexQueueHost();
 
   if (command === 'watch-board') {
     serveWatcher(ctx);

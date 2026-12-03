@@ -56,6 +56,12 @@ node --experimental-sqlite bin/goalos-mcp.mjs new-task 示例项目 新任务 --
 
 旧式配置项目仍支持文件编辑、画廊、学习与清理工具；`npm run demo-ui` 在临时目录演示这一模式。项目发现、留言和交接的日常入口是磁盘工作区。[主控技能](skills/goalos-controller/SKILL.md) · [工作台技能](skills/goalos-workbench/SKILL.md)
 
+## 本机工位交稿通知
+
+本机 Codex 会话可通过公开的 `codex queue` 收到工位交稿通知。为控制器 MCP 启动环境启用 `GOALOS_CODEX_QUEUE=1`，由宿主传入真实的 `CODEX_THREAD_ID`，并确保原生 `codex` 可执行（必要时设置 `GOALOS_CODEX_QUEUE_COMMAND`）。`claim_controller` 将当次租约与会话绑定，随后派发的工位沿用此回传目标，单次派单可传 `notify_origin:false`。交稿会请求向原会话排队并尝试恢复；队列确认只表示宿主接单，主控实读后再登记收件。缺少绑定时回执显示待投，投递结果不明时保留原件供核查。工位直接写旧式 Markdown 仍可在原板阅读。
+
+在按白名单传环境变量的 Codex MCP 配置中，用 `env_vars` 允许 `CODEX_THREAD_ID` 和 `GOALOS_WORKER_RETURN_PROOF` 从启动进程传入。工位证明由 GoalOS 按次生成。聊天正在作答时，排队通知可以在当前答复结束后才进入原聊天。
+
 ## 可选 GitHub 回传通道
 
 该功能默认关闭，不放置绑定文件时完全不启用。需要把外部审核或异步消息同步到本地任务时，只需准备一个自己的 GitHub 私有仓库作为信箱，完成本机 `gh auth login`，并在 `~/.goalos/config.json` 同目录放置 `github-messaging.json`（按精确哈希授权收件并回写不可变回执）或 `github-review.json`（按 Ed25519 签名索引只追加的审核增量日志）。

@@ -4,12 +4,13 @@ import path from 'node:path';
 import { getLearningStatus, triggerAutoLearning } from './auto-learn.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 import { fileText, securePath } from './ui/fs-api.mjs';
-import { postMessage } from './board.mjs';
+import { postMessage, readReturnReceipts } from './board.mjs';
 import { ensureRuntimeLayout, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { selectInjectedLearnings } from './learning.mjs';
 import { resolveRoleSkills } from './skills.mjs';
 import { ensureTaskActiveOnClaim, getTaskLifecycle } from './task-lifecycle.mjs';
 import { uninitializedGuidance } from './workspace-init.mjs';
+import { bindControllerReturnHost } from './worker-returns.mjs';
 
 function projectRuleStatus(project) {
   const describe = filePath => (filePath ? { path: filePath, exists: existsSync(filePath) } : null);
@@ -47,6 +48,7 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
         for (const worker of item.workers) worker.name = byWorker.get(worker.worker_id) ?? worker.name;
       }
       item.active_workers = item.workers.filter(w => ['running', 'queued'].includes(w.status));
+      item.return_receipts = readReturnReceipts(ctx, { scope: item.scope }, item).receipts;
       item.controller = ctx.db.prepare('SELECT controller_id, engine, claimed_at FROM controllers WHERE scope=?').get(item.scope) ?? null;
       const selected = item.workers.find(worker => worker.worker_id === item.controller?.controller_id);
       if (selected) item.controller.seat = selected.name;
@@ -139,6 +141,7 @@ export function claimController(ctx, { scope, engine, controller_id, member_work
        note = excluded.note,
        claimed_at = excluded.claimed_at`
   ).run(scope, nextId, engine.trim(), cleanNote, claimedAt);
+  if (!member_worker_id && diskScope(scope)) bindControllerReturnHost(ctx, scope, nextId, claimedAt);
   const field=(v,limit)=>typeof v==='string'&&v.trim()?v.trim().slice(0,limit):null;
   if (!member_worker_id) ctx.db.prepare('INSERT OR REPLACE INTO member_runtime(scope,actor_id,model,effort,assignment) VALUES(?,?,?,?,?)')
     .run(scope,nextId,field(model,96),field(reasoning_effort,48),field(assignment,220));

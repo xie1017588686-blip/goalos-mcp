@@ -56,6 +56,10 @@ A brief may declare `Deliverable | editor | draft.md | review | First draft`. A 
 
 Configured legacy projects also support document editing, galleries, lessons, and cleanup; run `npm run demo-ui` for an isolated preview of that mode. [Controller skill](skills/goalos-controller/SKILL.md) · [Workbench skill](skills/goalos-workbench/SKILL.md)
 
+### Optional Codex chat notifications
+
+Enable `GOALOS_CODEX_QUEUE=1` for the controller MCP, allow the launcher to pass `CODEX_THREAD_ID` and `GOALOS_WORKER_RETURN_PROOF` through the Codex server's `env_vars`, and make the native `codex` executable available. GoalOS generates the worker proof per launch. Claim the task from the originating chat, then dispatch. A worker's structured submission is queued for that chat and can arrive after its current turn finishes. A queue acknowledgment, a controller receipt, and a review decision are recorded separately.
+
 ## Optional GitHub transport
 
 Disabled by default until a binding file is placed beside `~/.goalos/config.json`. To sync external messages or signed review increments into a local task, bring your own private GitHub repository as a message hub, sign in locally with `gh auth login`, and add `github-messaging.json` (allowlisted message inbox + immutable receipts) or `github-review.json` (Ed25519-signed append-only review log).

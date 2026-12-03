@@ -22,6 +22,7 @@ export function boardPosts(board) {
   const rows = [];
   let post;
   for (const line of (board ?? '').split(/\r?\n/)) {
+    if (/^<!-- goalos:post [A-Za-z0-9_-]+ -->$/.test(line)) continue;
     const head = line.match(/^(\d{4}-\d{2}-\d{2}T\S+) · (.+)$/);
     if (head) {
       post = { author: head[2], time: head[1], text: '' };

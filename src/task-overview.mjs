@@ -11,24 +11,12 @@ export function overviewGoal(source, goal) {
 }
 
 export function taskOverview(activity, events, goal) {
-  const checklists = new Map();
-  for (const step of activity.steps ?? []) {
-    if (step.checked === null) continue;
-    const key = JSON.stringify([step.source, step.section]);
-    if (!checklists.has(key)) checklists.set(key, { file: step.source, steps: new Map() });
-    const group = checklists.get(key);
-    const id = step.number || step.title;
-    const previous = group.steps.get(id);
-    if (!previous || previous.title === step.title) group.steps.set(id, step);
-  }
-  const checklist = [...checklists.values()][0];
-  const tracked = activity.outputs ?? [];
-  const steps = [...checklist?.steps.values() ?? []];
-  const completion = tracked.length
-    ? { basis: 'delivery', completed: tracked.filter(output => output.state === 'accepted').length,
-      total: tracked.length, partial: !!activity.partial }
-    : steps.length ? { basis: 'checklist', completed: steps.filter(step => step.checked === true).length,
-      total: steps.length, source: checklist.file } : null;
+  const steps = (activity.steps ?? []).map(step => ({ ...step, complete: ['checked', 'accepted'].includes(step.state) }));
+  const verifiable = steps.filter(step => step.state !== 'unverified');
+  const completion = verifiable.length ? {
+    basis: 'checklist', completed: verifiable.filter(step => step.complete).length,
+    total: verifiable.length, source: activity.plan?.source ?? verifiable[0].source,
+  } : null;
 
   const runs = new Map((activity.runs ?? []).map(run => [run.id, run]));
   const recentBySeat = new Map();
@@ -49,6 +37,7 @@ export function taskOverview(activity, events, goal) {
   const uncertain = [...runs.values()].filter(run => run.state === 'unconfirmed');
   const issues = [...blocked.values(), ...[...waits.values()].filter(event =>
     ['running','queued','unconfirmed'].includes(runs.get(event.workerId)?.state))].map(entry => entry.id);
-  return { goal, completion, checklistSteps: steps, active, uncertain, issues,
+  return { goal, completion, checklistSteps: steps, plan: activity.plan ?? null,
+    historicalPlans: activity.historicalPlans ?? [], active, uncertain, issues,
     recent: Object.fromEntries([...recentBySeat].map(([name, event]) => [name, event.id])) };
 }

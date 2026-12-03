@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { postMessage } from './board.mjs';
+import { postMessage, readReturnReceipts, sendBoardReturns } from './board.mjs';
 import { assertAllowedCwd, ensureRuntimeLayout, preferredLayoutFile, resolveProject, validateScope } from './config.mjs';
 import { selectInjectedLearnings } from './learning.mjs';
 import { primeSeat } from './seat-routes.mjs';
 import { resolveRoleSkills } from './skills.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
+import { bindWorkerReturn } from './worker-returns.mjs';
 
 const stopProcesses = new WeakMap();
 const taskkill = promisify(execFile);
@@ -159,6 +160,7 @@ function startWorkerProcess(ctx, job) {
     logPath,
     gpuLock,
     resumeSessionId,
+    returnProof,
   } = job;
 
   const en = ctx.config.lang === 'en';
@@ -168,6 +170,13 @@ function startWorkerProcess(ctx, job) {
   logStream.write(`[goalos-mcp] ${en ? 'Starting' : '启动'} ${workerId} (${engine}) · ${cwd} · ${new Date().toISOString()}\n`);
 
   let child;
+  const env = { ...process.env, ...engineDef.env, GOALOS_SCOPE: scope, GOALOS_WORKER_ID: workerId, GOALOS_ROLE: role };
+  if (returnProof) {
+    delete env.GOALOS_CODEX_QUEUE;
+    delete env.GOALOS_CODEX_QUEUE_COMMAND;
+    env.GOALOS_CONFIG = ctx.config.configPath;
+    env.GOALOS_WORKER_RETURN_PROOF = returnProof;
+  }
   try {
     child = spawn(command, args, {
       cwd,
@@ -175,13 +184,7 @@ function startWorkerProcess(ctx, job) {
       windowsVerbatimArguments,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        ...engineDef.env,
-        GOALOS_SCOPE: scope,
-        GOALOS_WORKER_ID: workerId,
-        GOALOS_ROLE: role,
-      },
+      env,
     });
   } catch (err) {
     logStream.write(`[goalos-mcp] ${en ? 'Could not start worker: ' : '无法启动工位：'}${err.message}\n`);
@@ -193,6 +196,15 @@ function startWorkerProcess(ctx, job) {
 
   ctx.activeProcesses.set(workerId, child);
   ctx.db.prepare('UPDATE workers SET status = ?, pid = ? WHERE worker_id = ?').run('running', child.pid ?? null, workerId);
+  let delivering;
+  const pollReturns = () => {
+    if (delivering || !returnProof || !ctx.returnHost || ctx.db.isOpen === false) return;
+    delivering = sendBoardReturns(ctx, { workerId }).catch(error => {
+      if (ctx.db.isOpen !== false) console.error('[goalos-mcp] Worker return poll failed:', error.message);
+    }).finally(() => { delivering = undefined; });
+  };
+  const returnTimer = returnProof && ctx.returnHost ? setInterval(pollReturns, 500) : null;
+  returnTimer?.unref();
 
   let settled = false;
   let stopRequested = false;
@@ -201,6 +213,10 @@ function startWorkerProcess(ctx, job) {
   const finishOnce = (code, errMsg) => {
     if (settled) return;
     settled = true;
+    clearInterval(returnTimer);
+    // The worker can post just before closing its stdout.
+    if (delivering) void delivering.then(pollReturns);
+    else pollReturns();
     completion = () => {
       ctx.activeProcesses.delete(workerId);
       if (!finalizeWorker(ctx, job, code, errMsg)) return;
@@ -285,8 +301,8 @@ function finalizeWorker(ctx, job, exitCode, errMsg) {
 
     const tail = diskScope(scope) ? '' : readTailLines(logPath, 6).filter(line => line.trim() && !line.startsWith('[goalos-mcp]')).join(' | ').slice(0, 260);
     const summary = ctx.config.lang === 'en'
-      ? `Worker "${name}" (${workerId}) ${status} with exit code ${exitCode}. Log: ${logPath}${tail ? ` | Recent output: ${tail}` : ''}`
-      : `工位“${name}” (${workerId}) ${exitCode === 0 ? '已完成' : '执行失败'}，退出码 ${exitCode}。日志：${logPath}${tail ? ` ｜ 最近输出：${tail}` : ''}`;
+      ? `Worker "${name}" (${workerId}) ${exitCode === 0 && diskScope(scope) ? 'process exited' : status} with exit code ${exitCode}. Log: ${logPath}${tail ? ` | Recent output: ${tail}` : ''}`
+      : `工位“${name}” (${workerId}) ${exitCode === 0 ? (diskScope(scope) ? '进程已退出' : '已完成') : '执行失败'}，退出码 ${exitCode}。日志：${logPath}${tail ? ` ｜ 最近输出：${tail}` : ''}`;
     postMessage(ctx, {
       scope,
       sender: name,
@@ -321,6 +337,7 @@ export function dispatchWorker(ctx, {
   resume_worker_id,
   boardReply = false,
   gpu_lock = null,
+  notify_origin = Boolean(ctx.returnHost),
 }) {
   validateScope(scope);
   if (typeof prompt !== 'string' || !prompt.trim()) {
@@ -356,7 +373,8 @@ export function dispatchWorker(ctx, {
   const cleanName = String(name || 'worker').replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 48);
   const boardFileName = task?.board_file ?? preferredLayoutFile(ctx.config, 'board');
   const processFileName = task?.process_file ?? preferredLayoutFile(ctx.config, 'process');
-  if (task) primeSeat(ctx, scope, cleanName, path.join(task.directory, boardFileName));
+  const sourceBoard = task ? path.join(task.directory, boardFileName) : null;
+  if (sourceBoard) primeSeat(ctx, scope, cleanName, sourceBoard);
   const logPath = path.join(ctx.config.runtimeRoot, 'projects', project.id, 'logs', `${workerId}_${cleanName}.log`);
   const en = ctx.config.lang === 'en';
   const recordRule=en
@@ -365,7 +383,10 @@ export function dispatchWorker(ctx, {
   const replyRule = !boardReply ? '' : en
     ? `\nThis is a board message to @${cleanName}. Answer it under your own name in the original ${boardFileName}. A status question asks for a report only.`
     : `\n这是原留言板发给 @${cleanName} 的留言。请在本任务原${boardFileName} 署本岗位名直接回答来信。询问进度只需回报当前步骤、已做和待做。`;
-  const fullPrompt = buildWorkerPrompt(ctx, project, role, task ? recordRule+replyRule+'\n\n'+prompt : prompt, targetCwd, en, { scope, task });
+  const submitRule = en
+    ? `\nFor the actual final submission, use GoalOS board_post with scope "${scope}", kind "submission", your signed Markdown, and artifact_path relative to the task (if any). This writes the original board. Use kind "note" for progress or replies. If unavailable, use the original board and mark the submission as a manual return.`
+    : `\n实际交稿请用 GoalOS board_post，scope 为 "${scope}"，kind 为 "submission"，text 为署名 Markdown，有原件时 artifact_path 填任务内相对路径。该调用写入同一张原留言板。进度及答复用 kind "note"。工具不可用时写回原板并注明手工回传。`;
+  const fullPrompt = buildWorkerPrompt(ctx, project, role, task ? recordRule+replyRule+submitRule+'\n\n'+prompt : prompt, targetCwd, en, { scope, task });
   const startedAt = new Date().toISOString();
   const lockKey = gpu_lock ? String(gpu_lock) : null;
 
@@ -373,10 +394,22 @@ export function dispatchWorker(ctx, {
     ctx.db.prepare(`SELECT worker_id FROM workers WHERE gpu_lock = ? AND status = 'running' LIMIT 1`).get(lockKey)
   );
 
-  ctx.db.prepare(
+  const insertWorker = () => ctx.db.prepare(
     `INSERT INTO workers (worker_id, scope, name, engine, cwd, session_id, gpu_lock, status, log_path, prompt_preview, started_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(workerId, scope, cleanName, engine, targetCwd, resumeSessionId, lockKey, lockBusy ? 'queued' : 'running', logPath, prompt.trim().slice(0, 160), startedAt);
+  let returnProof;
+  if (sourceBoard) {
+    ctx.db.exec('BEGIN IMMEDIATE');
+    try {
+      insertWorker();
+      returnProof = bindWorkerReturn(ctx, { scope, workerId, sourceBoard, notifyOrigin: notify_origin === true });
+      ctx.db.exec('COMMIT');
+    } catch (error) {
+      ctx.db.exec('ROLLBACK');
+      throw error;
+    }
+  } else insertWorker();
 
   postMessage(ctx, {
     scope,
@@ -401,6 +434,7 @@ export function dispatchWorker(ctx, {
     logPath,
     gpuLock: lockKey,
     resumeSessionId,
+    returnProof,
   };
 
   if (lockBusy) {
@@ -427,7 +461,8 @@ export function getWorkerStatus(ctx, { scope, worker_id, tail_lines = 25 }) {
     log_tail: readTailLines(row.log_path, tail_lines),
   }));
 
-  return { scope, workers };
+  const returns = diskScope(scope) ? readReturnReceipts(ctx, { scope, worker_id }).receipts : [];
+  return { scope, workers, ...(diskScope(scope) && { returns }) };
 }
 
 export async function stopWorker(ctx, { scope, worker_id, reason }) {

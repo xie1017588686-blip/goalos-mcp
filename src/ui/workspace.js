@@ -305,6 +305,21 @@ function renderDelivery(item, language) {
   const awaiting = outputs.filter(output => output.state === 'submitted').length;
   const submitted = item.collaboration?.panel?.hasSubmission ?? item.collaboration?.events.some(event => event.kind === 'submitted');
   const zh = language === 'zh';
+  const overview = item.collaboration?.overview;
+  const steps = overview?.checklistSteps ?? [];
+  if (steps.length) {
+    const pendingReview = steps.filter(step => ['submitted', 'received'].includes(step.state)).length;
+    const returned = steps.filter(step => ['returned', 'reopened'].includes(step.state)).length;
+    const missing = steps.filter(step => step.state === 'missing').length;
+    const states = [];
+    if (returned) states.push(zh ? returned+' 项待返修' : returned+' for revision');
+    if (missing) states.push(zh ? missing+' 项缺件' : missing+' missing');
+    if (pendingReview) states.push(zh ? pendingReview+' 项待验收' : pendingReview+' awaiting review');
+    const progress = overview.completion;
+    if (progress) states.push(zh ? '步骤 '+progress.completed+'/'+progress.total : 'Steps '+progress.completed+'/'+progress.total);
+    button.textContent = states.join(' · ') || (zh ? '当前步骤待核实' : 'Current steps unverified');
+    return;
+  }
   if (awaiting) button.textContent = zh ? `${awaiting} 项待验收` : `${awaiting} awaiting review`;
   else if (outputs.length) button.textContent = zh ? `验收 ${accepted}/${outputs.length}` : `Reviewed ${accepted}/${outputs.length}`;
   else if (submitted) button.textContent = zh ? '有回传 · 验收未登记' : 'Submission recorded · no review';
