@@ -1,6 +1,6 @@
 {
   "name": "goalos-mcp",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Model-agnostic GoalOS MCP workbench: controller handoff, shared board, zero-token wait, worker dispatch, structured learnings, and safe cleanup.",
   "type": "module",
   "license": "MIT",

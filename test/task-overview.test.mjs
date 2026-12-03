@@ -14,10 +14,11 @@ test('task overview keeps runtime, checklist, and unresolved evidence independen
       { id: 'wrk_uncertain', seat: 'unknown', state: 'unconfirmed', startedAt: time('00') },
     ],
     steps: [
-      { source:'过程.md', section:'本轮步骤', number:'1', title:'初始化', checked:true },
-      { source:'过程.md', section:'本轮步骤', number:'2', title:'交付', checked:false },
-      { source:'过程.md', section:'历史步骤', number:'1', title:'旧步骤', checked:true },
+      { source:'过程.md', section:'当前步骤', number:'1', title:'初始化', state:'checked' },
+      { source:'过程.md', section:'当前步骤', number:'2', title:'交付', state:'pending' },
+      { source:'过程.md', section:'当前步骤', number:'3', title:'复看原件', state:'unverified' },
     ],
+    historicalPlans: [{ source: '过程.md', section: '历史步骤' }],
   };
   const events = [
     { id:'old-note', author:'runner', kind:'progress', time:time('02') },
@@ -34,5 +35,6 @@ test('task overview keeps runtime, checklist, and unresolved evidence independen
   assert.equal(taskOverview(activity, events.slice(0,1), goal).active[0].latest, null);
 
   activity.outputs = [{ state:'submitted' }, { state:'accepted' }, { state:'pending' }];
-  assert.deepEqual(taskOverview(activity, events, goal).completion, { basis:'delivery', completed:1, total:3, partial:false });
+  assert.deepEqual(taskOverview(activity, events, goal).completion, first.completion);
+  assert.deepEqual(first.historicalPlans, activity.historicalPlans);
 });

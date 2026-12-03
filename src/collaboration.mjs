@@ -17,6 +17,7 @@ function boardRecords(text) {
   const rows = [];
   let entry;
   for (const line of (text ?? '').split(/\r?\n/)) {
+    if (/^<!-- goalos:post [A-Za-z0-9_-]+ -->$/.test(line)) continue;
     const signed = line.match(signature);
     const legacy = line.match(inline);
     if (signed || legacy) {

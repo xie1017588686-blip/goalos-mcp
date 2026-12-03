@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline';
 import { getPendingLearningPayload, reviewLearningCandidate, triggerAutoLearning } from './auto-learn.mjs';
-import { postMessage, readBoard, waitBoard, recordProgress } from './board.mjs';
+import { actOnReturn, postMessage, postWorkerMessage, readBoard, readReturnReceipts, waitBoard, recordProgress } from './board.mjs';
 import { scanCleanup, stageCleanup } from './cleanup.mjs';
 import { refreshBoardConfig } from './config.mjs';
 import { claimController, parkHandoff, readHandoff } from './handoff.mjs';
@@ -8,6 +8,7 @@ import { queryLearning, recordLearning } from './learning.mjs';
 import { dispatchWorker, getWorkerStatus } from './runner.mjs';
 import { setTaskLifecycle } from './task-lifecycle.mjs';
 import { createTaskScaffold, initWorkspace } from './workspace-init.mjs';
+import { workerReturnIdentity } from './worker-returns.mjs';
 
 const READ_ONLY_TOOLS = [
   {
@@ -56,8 +57,20 @@ const READ_ONLY_TOOLS = [
     run: (ctx, args) => readBoard(ctx, args),
   },
   {
+    name: 'return_receipts',
+    description: 'Find structured submissions on the original task board, their host delivery and controller receipt, and linked reviews. Reading does not acknowledge receipt.',
+    inputSchema: {
+      type: 'object',
+      properties: { scope: { type: 'string' }, worker_id: { type: 'string' }, submission_id: { type: 'string' } },
+      required: ['scope'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    run: readReturnReceipts,
+  },
+  {
     name: 'board_wait',
-    description: 'Zero-LLM-token blocking wait for new board messages or worker completion events after `since`.',
+    description: 'Zero-LLM-token blocking wait for new board messages or worker process events after `since`.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -184,12 +197,30 @@ const CONTROLLER_TOOLS = [
         artifact_caption: { type: 'string' },
         artifact_kind: { type: 'string' },
         worker_id: { type: 'string' },
+        submission_id: { type: 'string', description: 'Link a controller review to this structured submission.' },
+        review_outcome: { type: 'string', enum: ['accepted','returned'], description: 'Decision on this submission. Omit for comments without a decision.' },
       },
       required: ['scope', 'text'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     run: (ctx, args) => postMessage(ctx, args),
+  },
+  {
+    name: 'return_action',
+    description: 'Record controller receipt, or enqueue a pending notification through the originally authorized host. Host enqueue and receipt are separate from review. An uncertain send is not attempted again.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        submission_id: { type: 'string' },
+        action: { type: 'string', enum: ['receive', 'deliver'] },
+      },
+      required: ['scope', 'submission_id', 'action'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    run: actOnReturn,
   },
   {
     name: 'dispatch_worker',
@@ -205,6 +236,7 @@ const CONTROLLER_TOOLS = [
         role: { type: 'string', enum: ['executor', 'verifier', 'research'] },
         resume_worker_id: { type: 'string' },
         gpu_lock: { type: 'string' },
+        notify_origin: { type: 'boolean', description: 'With explicit authorization, bind worker submission notices to this controller’s verified launcher-provided host session.' },
       },
       required: ['scope', 'engine', 'prompt'],
       additionalProperties: false,
@@ -381,8 +413,11 @@ export function getToolCatalog(controllerMode = false) {
   return controllerMode ? [...READ_ONLY_TOOLS, ...CONTROLLER_TOOLS] : [...READ_ONLY_TOOLS];
 }
 
-export async function runMcpServer(ctx, { controllerMode = false, input = process.stdin, output = process.stdout } = {}) {
-  const catalog = getToolCatalog(controllerMode);
+export async function runMcpServer(ctx, { controllerMode = false, workerProof, input = process.stdin, output = process.stdout } = {}) {
+  const worker = workerProof ? workerReturnIdentity(ctx, workerProof) : null;
+  const catalog = worker
+    ? getToolCatalog(true).filter(tool => ['board_read', 'board_post', 'record_progress'].includes(tool.name))
+    : getToolCatalog(controllerMode);
   const byName = new Map(catalog.map(tool => [tool.name, tool]));
   const controllerOnlyNames = new Set(CONTROLLER_TOOLS.map(t => t.name));
 
@@ -405,7 +440,7 @@ export async function runMcpServer(ctx, { controllerMode = false, input = proces
       reply.result = {
         protocolVersion: '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'goalos-mcp', version: '0.5.1' },
+        serverInfo: { name: 'goalos-mcp', version: '0.5.2' },
       };
     } else if (method === 'ping') {
       reply.result = {};
@@ -425,8 +460,13 @@ export async function runMcpServer(ctx, { controllerMode = false, input = proces
         reply.result = { isError: true, content: [{ type: 'text', text: msg }] };
       } else {
         try {
-          let result = await tool.run(ctx, params?.arguments ?? {});
-          if (controllerMode && result && typeof result === 'object' && !Array.isArray(result)
+          const args = params?.arguments ?? {};
+          if (worker && args.scope !== worker.scope) throw new Error('Worker can access only its launched task board.');
+          let result;
+          if (worker && toolName === 'board_post') result = postWorkerMessage(ctx, workerProof, args);
+          else if (worker && toolName === 'record_progress') result = recordProgress(ctx, { ...args, sender: worker.name });
+          else result = await tool.run(ctx, args);
+          if (controllerMode && !worker && result && typeof result === 'object' && !Array.isArray(result)
               && !result.pending_learning_reviews && toolName !== 'workspace_init') {
             const targetScope = params?.arguments?.scope ?? result.scope;
             const pending = getPendingLearningPayload(ctx, targetScope);

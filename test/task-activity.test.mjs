@@ -10,6 +10,94 @@ import { createUiServer } from '../src/ui.mjs';
 import { findWorkspaceItem } from '../src/workspace.mjs';
 import { watchHealth } from '../src/watch-service.mjs';
 import { recordProgress } from '../src/board.mjs';
+import { readCollaboration, panelSnapshot } from '../src/ui/collaboration-data.mjs';
+
+test('current overview follows its brief and exact deliverable through review and reopening', t => {
+  const fixture = createFixture(t), ctx = fixture.openContext();
+  const dir = path.join(fixture.projectRoot, 'docs', 'tasks', 'review-loop');
+  mkdirSync(path.join(dir, 'reports'), { recursive: true });
+  const tracked = 'reports/report.md';
+  const board = path.join(dir, '留言板.md');
+  writeFileSync(path.join(dir, '需求说明.md'), [
+    '# Current work', '目标｜核验当前回稿', '交付项｜writer｜' + tracked + '｜核验｜当版回稿',
+    '## 执行步骤', '1. [x] 核对输入', '2. [ ] 交付《' + tracked + '》', '3. 主控查看原件',
+  ].join('\n'));
+  writeFileSync(path.join(dir, '任务书-旧.md'), '## 执行步骤\n1. [x] 早期任务');
+  writeFileSync(path.join(dir, '过程.md'), [
+    '## 本轮执行步骤', '1. [x] 旧流程', '2. [x] 已交旧稿',
+    '2026-01-02T00:00:00Z · writer', '## 当前执行步骤', '1. [x] 工位子计划',
+  ].join('\n'));
+  writeFileSync(board, '交付项｜writer｜other.md｜核验｜旧稿\nwriter交稿｜other.md\n主控验收｜通过｜《other.md》');
+  writeFileSync(path.join(dir, 'other.md'), 'old');
+  const read = () => {
+    const item = readHandoff(ctx, { keyword: 'review-loop' });
+    item.board = readFileSync(board, 'utf8');
+    item.activity = readActivity(ctx, item);
+    item.collaboration = readCollaboration(ctx, item);
+    const overview = item.collaboration.overview;
+    assert.deepEqual(panelSnapshot(item, 'overview').collaboration.overview.checklistSteps, overview.checklistSteps);
+    assert.deepEqual(overview.checklistSteps.map(step => step.source), Array(3).fill('需求说明.md'));
+    assert.equal(overview.completion.total, 2);
+    return [overview.checklistSteps.map(step => step.state), overview.completion.completed];
+  };
+  assert.deepEqual(read(), [['checked', 'pending', 'unverified'], 1]);
+  appendFileSync(board, '\nwriter交稿｜' + tracked);
+  assert.deepEqual(read(), [['checked', 'missing', 'unverified'], 1]);
+  writeFileSync(path.join(dir, tracked), 'current');
+  assert.deepEqual(read(), [['checked', 'submitted', 'unverified'], 1]);
+  appendFileSync(board, '\n主控验收｜通过｜《' + tracked + '》');
+  assert.deepEqual(read(), [['checked', 'accepted', 'unverified'], 2]);
+  appendFileSync(board, '\n主控验收｜退回｜《' + tracked + '》');
+  assert.deepEqual(read(), [['checked', 'returned', 'unverified'], 1]);
+  appendFileSync(board, '\n主控验收｜重开｜《' + tracked + '》');
+  assert.deepEqual(read(), [['checked', 'reopened', 'unverified'], 1]);
+  appendFileSync(board, '\nwriter交稿｜' + tracked);
+  assert.deepEqual(read(), [['checked', 'submitted', 'unverified'], 1]);
+});
+
+test('an unnamed submission cannot advance the only declared step', () => {
+  const result = taskActivity({files:{'draft.md':'draft.md'}, workers:[],
+    board:'writer交稿｜已完成'}, '交付项｜writer｜draft.md｜核验｜Draft');
+  assert.equal(result.outputs[0].state, 'pending');
+  assert.equal(result.members[0].state, 'submitted');
+});
+
+test('structured receipts require the same scope and exact current artifact, and separate receipt from review', t => {
+  const fixture = createFixture(t), ctx = fixture.openContext();
+  const dir = path.join(fixture.projectRoot, 'docs', 'tasks', 'receipts');
+  mkdirSync(path.join(dir, 'exports'), {recursive:true});
+  const file = 'exports/clip.mp4';
+  writeFileSync(path.join(dir, '任务书.md'), '## 执行步骤\n1. [ ] 交付《'+file+'》');
+  writeFileSync(path.join(dir, '留言板.md'), '交件原文\n验收原文');
+  const getItem = () => readHandoff(ctx, {keyword:'receipts'});
+  const scope = getItem().scope;
+  const first = {
+    scope, worker_name:'maker', delivery_state:'queued', received_at:null, reviews:[],
+    original:{artifact_relative_path:file, created_at:'2026-01-02T00:00:01Z', seq:3, post_text:'交件原文'},
+  };
+  const state = return_receipts => {
+    const item = getItem();
+    item.return_receipts = return_receipts;
+    item.activity = readActivity(ctx, item);
+    return item.activity.steps[0];
+  };
+  assert.equal(state([{...first,scope:'other/task'}]).state, 'pending');
+  assert.equal(state([{...first,original:{...first.original,artifact_relative_path:'clip.mp4'}}]).state, 'pending');
+  assert.equal(state([{...first,delivery_state:'board_write_unknown'}]).state, 'pending');
+  assert.equal(state([first]).state, 'missing');
+  writeFileSync(path.join(dir,file),'fixture bytes');
+  assert.equal(state([first]).state, 'submitted');
+  first.received_at='2026-01-02T00:00:02Z';
+  assert.equal(state([first]).state, 'received');
+  first.reviews.push({created_at:'2026-01-02T00:00:03Z',post_text:'Review｜accepted｜验收原文'});
+  assert.equal(state([first]).state, 'accepted');
+  first.reviews.push({created_at:'2026-01-02T00:00:04Z',post_text:'Review｜returned｜返修'});
+  assert.equal(state([first]).state, 'returned');
+  const next = {...first,received_at:null,reviews:[],
+    original:{...first.original,created_at:'2026-01-02T00:00:05Z',seq:8}};
+  assert.equal(state([first,next]).state, 'submitted');
+  assert.equal(state([first,next]).seat, 'maker');
+});
 
 test('numbered work note is the original Markdown, and creating it never posts a work order',t=>{
   const fixture=createFixture(t),ctx=fixture.openContext();
@@ -23,8 +111,45 @@ test('numbered work note is the original Markdown, and creating it never posts a
   assert.ok(readFileSync(file,'utf8').includes(note.text));
   const item=readHandoff(ctx,{scope});
   assert.equal(item.board,null);
-  assert.deepEqual(readActivity(ctx,item).steps.map(s=>[s.number,s.checked,s.title]),
-    [['1',true,'Read draft'],['2',null,'Check sources'],['3',false,'Send review']]);
+  const activity = readActivity(ctx, item);
+  assert.deepEqual(activity.steps, []);
+  assert.deepEqual(activity.historicalPlans, [{source:'过程.md', section:'Plan', anchor:'## Plan'}]);
+});
+
+test('a later controller plan supersedes the old list without inheriting prior review of the same file', t => {
+  const fixture = createFixture(t), ctx = fixture.openContext();
+  const dir = path.join(fixture.projectRoot, 'docs', 'tasks', 'revised');
+  mkdirSync(dir, {recursive:true});
+  const process = path.join(dir, '过程.md');
+  writeFileSync(process, [
+    '## 本轮执行步骤', '1. [x] 旧步骤', '2. [ ] 旧稿',
+    '2026-01-02T00:00:01Z · controller', '## 当前步骤', '1. [x] 上一计划',
+    '2026-01-02T00:00:03Z · controller', '## 当前步骤', '1. 交付《draft.md》', '1. 目测成品',
+    '2026-01-02T00:00:02Z · controller', '## 当前步骤', '1. [x] 晚到旧计划',
+    '2026-01-02T00:00:04Z · worker', '## 当前步骤', '1. [x] 工位步骤',
+  ].join('\n'));
+  writeFileSync(path.join(dir, '任务书.md'), '## 执行步骤\n1. [x] 原计划\n交付项｜writer｜draft.md｜核验｜本单稿件');
+  writeFileSync(path.join(dir, 'draft.md'), 'old');
+  const board = path.join(dir, '留言板.md');
+  writeFileSync(board, '2026-01-02T00:00:02Z · controller\n验收｜通过｜《draft.md》');
+  const read = () => {
+    const item = readHandoff(ctx, {keyword:'revised'});
+    item.activity = readActivity(ctx, item);
+    return readCollaboration(ctx, item).overview;
+  };
+  let result = read();
+  assert.deepEqual(result.checklistSteps.map(step => [step.title,step.state]),
+    [['交付《draft.md》','pending'],['目测成品','unverified']]);
+  assert.deepEqual(result.completion, {basis:'checklist',completed:0,total:1,source:'过程.md'});
+  appendFileSync(board, '\n2026-01-02T00:00:05Z · controller\n验收｜通过｜《draft.md》');
+  result = read();
+  assert.equal(result.checklistSteps[0].state, 'accepted');
+  assert.equal(result.completion.completed, 1);
+  assert.equal(result.checklistSteps[0].evidence.source, '留言板.md');
+  appendFileSync(process, '\n2026-01-02T00:00:06Z · controller\n## 当前计划\n- 先看转面\n- 再看表情');
+  result = read();
+  assert.deepEqual(result.checklistSteps.map(step => step.state), ['unverified','unverified']);
+  assert.equal(result.completion, null);
 });
 
 test('disk originals follow a rename and edits; roster uses only the current session metadata',t=>{

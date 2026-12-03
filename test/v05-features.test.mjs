@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 import { getPendingLearningPayload, reviewLearningCandidate, triggerAutoLearning } from '../src/auto-learn.mjs';
 import { postMessage, recordProgress, waitBoard } from '../src/board.mjs';
 import { scanCleanup, stageCleanup } from '../src/cleanup.mjs';
@@ -23,7 +24,7 @@ import { fixturePrefix } from './fixtures.mjs';
 const cliPath = fileURLToPath(new URL('../bin/goalos-mcp.mjs', import.meta.url));
 
 function makeTempDir(t) {
-  const dir = mkdtempSync(fileURLToPath(new URL(fixturePrefix, import.meta.url)));
+  const dir = mkdtempSync(path.join(tmpdir(), fixturePrefix));
   const cleanups = [];
   t.after(async () => {
     for (const fn of cleanups.reverse()) {

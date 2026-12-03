@@ -75,6 +75,33 @@ CREATE TABLE IF NOT EXISTS workers (
 CREATE INDEX IF NOT EXISTS idx_workers_scope ON workers(scope, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_workers_status ON workers(status, gpu_lock);
 
+CREATE TABLE IF NOT EXISTS controller_return_hosts (
+  scope TEXT PRIMARY KEY REFERENCES controllers(scope),
+  controller_id TEXT NOT NULL,
+  claimed_at TEXT NOT NULL,
+  host_kind TEXT NOT NULL,
+  host_target TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS worker_return_bindings (
+  worker_id TEXT PRIMARY KEY REFERENCES workers(worker_id),
+  proof_sha256 TEXT NOT NULL UNIQUE,
+  source_board TEXT NOT NULL,
+  controller_id TEXT,
+  host_kind TEXT,
+  host_target TEXT
+);
+CREATE TABLE IF NOT EXISTS worker_returns (
+  submission_id TEXT PRIMARY KEY,
+  worker_id TEXT NOT NULL REFERENCES worker_return_bindings(worker_id),
+  board_path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  delivery_state TEXT NOT NULL,
+  delivery_detail TEXT,
+  received_at TEXT,
+  received_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_worker_returns_worker ON worker_returns(worker_id, created_at);
+
 CREATE TABLE IF NOT EXISTS learnings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project TEXT NOT NULL,

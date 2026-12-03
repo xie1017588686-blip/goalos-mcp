@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { actOnReturn, postMessage, readBoard, readReturnReceipts, sendBoardReturns } from '../src/board.mjs';
+import { claimController, readHandoff } from '../src/handoff.mjs';
+import { dispatchWorker, getWorkerStatus } from '../src/runner.mjs';
+import { codexQueueHost } from '../src/worker-returns.mjs';
+import { readActivity } from '../src/task-activity.mjs';
+import { createFixture } from './fixtures.mjs';
+
+const cli = fileURLToPath(new URL('../bin/goalos-mcp.mjs', import.meta.url));
+const opening = '# Board\r\n\r\n@writer earlier dispatch with **Markdown**\r\n';
+const original = '原单第 4 步交稿。\n\n- **逐字保留**\n- [原件](draft.md)\n';
+const document = '# 原件\n\n验证材料。\n';
+const sendScript = `
+  const { spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  fs.writeFileSync('draft.md', ${JSON.stringify(document)});
+  const scope = process.env.GOALOS_SCOPE;
+  const submission = { scope, kind: 'submission', text: ${JSON.stringify(original)}, artifact_path: 'draft.md' };
+  const call = (id, name, args) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+  const requests = [
+    call(1, 'board_post', { ...submission, worker_id: 'wrk_spoof' }),
+    call(2, 'board_post', { ...submission, artifact_path: '../outside.md' }),
+    call(3, 'board_post', submission),
+    call(4, 'board_post', submission),
+    call(5, 'return_action', { scope, action: 'receive' }),
+  ];
+  const reply = spawnSync(process.execPath, ['--experimental-sqlite', ${JSON.stringify(cli)}, '--controller'], {
+    input: requests.map(r => JSON.stringify(r)).join('\\n') + '\\n', encoding: 'utf8', windowsHide: true,
+  });
+  if (reply.status !== 0) throw new Error(reply.stderr);
+  fs.writeFileSync('worker-mcp.json', reply.stdout);
+  setTimeout(() => {}, 1700);
+`;
+
+function setup(t) {
+  const fixture = createFixture(t, { lang: 'en', engines: {
+    writer: { command: process.execPath, argsPrefix: ['-e', sendScript] },
+    exit: { command: process.execPath, argsPrefix: ['-e', ''] },
+  } });
+  const ctx = fixture.openContext();
+  const dir = path.join(fixture.projectRoot, 'docs', 'tasks', 'returns');
+  const other = path.join(path.dirname(dir), 'other');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(other);
+  const board = path.join(dir, 'board.md');
+  writeFileSync(board, opening);
+  writeFileSync(path.join(other, 'board.md'), '# Another task\n');
+  writeFileSync(path.join(path.dirname(dir), 'outside.md'), 'outside worker scope');
+  const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
+  config.boardRoutes = [{ taskDirectory: dir }, { taskDirectory: other }];
+  writeFileSync(fixture.configPath, JSON.stringify(config));
+  const { scope } = readHandoff(ctx, { keyword: 'returns' });
+  const otherScope = readHandoff(ctx, { keyword: 'other' }).scope;
+  return { fixture, ctx, dir, board, scope, otherScope };
+}
+
+async function until(read) {
+  for (let i = 0; i < 160; i++) {
+    const value = read();
+    if (value) return value;
+    await delay(50);
+  }
+  throw new Error('Expected state did not appear.');
+}
+
+const launch = (ctx, scope, extra = {}) => dispatchWorker(ctx, {
+  scope, name: 'writer', engine: 'writer', prompt: 'Deliver the existing step 4 Markdown.', ...extra,
+});
+const find = (ctx, scope) => readReturnReceipts(ctx, { scope }).receipts[0];
+
+test('launched worker posts original once and notifies only its dispatch-time host, then a successor receipts and reviews', async t => {
+  const { fixture, ctx, dir, board, scope, otherScope } = setup(t);
+  const notices = [];
+  const host = { kind: 'test_host', target: 'original-test-destination', send: async receipt => {
+    notices.push({ receipt, running: ctx.activeProcesses.has(receipt.worker_id) });
+    return 'queued';
+  } };
+  ctx.returnHost = host;
+  claimController(ctx, { scope, engine: 'test', controller_id: 'first' });
+  const worker = launch(ctx, scope, { notify_origin: true });
+  const first = await until(() => find(ctx, scope)?.delivery_state === 'queued' && find(ctx, scope));
+  assert.equal(first.origin_controller_id, 'first');
+  assert.equal(first.worker_id, worker.worker_id);
+  assert.equal(first.received_at, null);
+  assert.deepEqual(first.reviews, []);
+  assert.equal(first.host_target, undefined);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].running, true);
+  assert.equal(notices[0].receipt.submission_id, first.submission_id);
+  assert.equal(first.original.artifact_path, path.join(dir, 'draft.md'));
+  assert.equal(first.original.artifact_relative_path, 'draft.md');
+  assert.equal(first.original.artifact_sha256, createHash('sha256').update(document).digest('hex'));
+  assert.ok(first.original.post_text.startsWith(original));
+  assert.equal(readBoard(ctx, { scope, since: first.original.seq - 1, limit: 1 }).messages[0].kind, 'submission');
+  await until(() => !ctx.activeProcesses.size);
+  const replies = readFileSync(path.join(dir, 'worker-mcp.json'), 'utf8').trim().split('\n').map(line => JSON.parse(line).result);
+  assert.deepEqual(replies.map(reply => Boolean(reply.isError)), [true, true, false, false, true]);
+  const [newPost, retry] = replies.slice(2, 4).map(reply => JSON.parse(reply.content[0].text));
+  assert.equal(newPost.submission_id, retry.submission_id);
+  assert.equal(newPost.worker_id, worker.worker_id);
+  const markdown = readFileSync(board, 'utf8');
+  assert.ok(markdown.startsWith(opening));
+  assert.equal(markdown.split(original).length, 2);
+  assert.match(markdown, /process exited with exit code 0/);
+  fixture.closeContext();
+
+  const successor = fixture.openContext();
+  successor.returnHost = { kind: host.kind, target: 'successor-test-destination', send: async () => assert.fail('retargeted') };
+  claimController(successor, { scope, engine: 'test', controller_id: 'next' });
+  const args = { scope, submission_id: first.submission_id };
+  assert.equal(readHandoff(successor, { keyword: 'returns' }).return_receipts[0].submission_id, first.submission_id);
+  assert.equal(find(successor, scope).received_at, null);
+  assert.deepEqual(readReturnReceipts(successor, { ...args, scope: otherScope }).receipts, []);
+  await assert.rejects(actOnReturn(successor, { ...args, scope: otherScope, action: 'receive' }), /original submission/);
+  const [received] = (await actOnReturn(successor, { ...args, action: 'receive' })).receipts;
+  const [repeat] = (await actOnReturn(successor, { ...args, action: 'receive' })).receipts;
+  assert.equal(received.received_by, 'next');
+  assert.equal(repeat.received_at, received.received_at);
+  assert.deepEqual(received.reviews, []);
+  writeFileSync(path.join(dir, 'brief.md'), '# Plan\n1. [ ] Deliver `draft.md`\n');
+  const currentStep = () => readActivity(successor, readHandoff(successor, {keyword: 'returns'})).steps[0].state;
+  assert.equal(currentStep(), 'received');
+  postMessage(successor, { ...args, sender: 'next', kind: 'review', text: 'Review｜accepted｜Read the original.' });
+  const checked = find(successor, scope);
+  assert.equal(currentStep(), 'accepted');
+  postMessage(successor, { ...args, sender: 'next', kind:'review', review_outcome:'returned', text:'Needs a new ending.' });
+  assert.equal(currentStep(), 'returned');
+  const workline = readActivity(successor, readHandoff(successor, {keyword: 'returns'})).outputs;
+  assert.equal(workline.find(output => output.file === 'draft.md').state, 'returned');
+  assert.equal(checked.reviews[0].worker_id, worker.worker_id);
+  assert.equal(checked.reviews[0].post_text, 'Review｜accepted｜Read the original.');
+  assert.equal(checked.original.seq, first.original.seq);
+  assert.equal(checked.received_at, received.received_at);
+  assert.equal(notices.length, 1);
+});
+
+test('with no authorized bridge the original awaits delivery, and process success produces no submission', async t => {
+  const { ctx, scope } = setup(t);
+  claimController(ctx, { scope, engine: 'test', controller_id: 'first' });
+  const wrote = launch(ctx, scope, { notify_origin: true });
+  const exited = launch(ctx, scope, { engine: 'exit', name: 'exited' });
+  await until(() => !ctx.activeProcesses.size);
+  const status = getWorkerStatus(ctx, { scope });
+  assert.equal(status.workers.find(item => item.worker_id === exited.worker_id).exit_code, 0);
+  assert.equal(status.returns.length, 1);
+  const pending = status.returns[0];
+  assert.equal(pending.worker_id, wrote.worker_id);
+  assert.equal(pending.delivery_state, 'pending');
+  assert.equal(pending.delivery_detail, 'no_authorized_host_destination');
+  assert.equal(pending.received_by, null);
+  assert.ok(pending.original);
+  postMessage(ctx, { scope, sender: 'unverified', sender_role: 'worker', worker_id: exited.worker_id,
+    kind: 'submission', text: 'Kept as unverified original board text.' });
+  assert.equal(readReturnReceipts(ctx, { scope, worker_id: exited.worker_id }).receipts.length, 0);
+});
+
+test('restarts recover a committed Markdown original and never replay uncertain host I/O', async t => {
+  const { fixture, ctx, scope, board } = setup(t);
+  const sent = [];
+  const host = { kind: 'test_host', target: 'original-test-destination', send: async receipt => {
+    sent.push(receipt.submission_id);
+    return sent.length === 1 ? 'retryable' : 'unknown';
+  } };
+  ctx.returnHost = host;
+  claimController(ctx, { scope, engine: 'test', controller_id: 'first' });
+  launch(ctx, scope, { notify_origin: true });
+  const initial = await until(() => find(ctx, scope)?.delivery_state === 'retryable' && find(ctx, scope));
+  const args = { scope, submission_id: initial.submission_id, action: 'deliver' };
+  await until(() => !ctx.activeProcesses.size);
+  fixture.closeContext();
+
+  const fresh = fixture.openContext();
+  fresh.returnHost = { ...host, target: 'different-destination', send: async () => assert.fail('retargeted') };
+  claimController(fresh, { scope, engine: 'test', controller_id: 'next' });
+  assert.equal((await actOnReturn(fresh, args)).receipts[0].delivery_state, 'retryable');
+  fresh.returnHost = host;
+  await Promise.all([actOnReturn(fresh, args), actOnReturn(fresh, args)]);
+  assert.deepEqual(sent, [initial.submission_id, initial.submission_id]);
+  assert.equal(find(fresh, scope).delivery_state, 'unknown');
+  fixture.closeContext();
+
+  const restarted = fixture.openContext();
+  restarted.returnHost = host;
+  await actOnReturn(restarted, args);
+  await sendBoardReturns(restarted, { scope });
+  assert.equal(sent.length, 2);
+  assert.equal(find(restarted, scope).delivery_state, 'unknown');
+
+  // Simulate a crash after the durable board append and before its database confirmation.
+  const noHostJob = launch(restarted, scope);
+  await until(() => !restarted.activeProcesses.size);
+  const [pending] = readReturnReceipts(restarted, { scope, worker_id: noHostJob.worker_id }).receipts;
+  restarted.db.prepare("UPDATE worker_returns SET delivery_state='board_write_unknown' WHERE submission_id=?").run(pending.submission_id);
+  const raw = readFileSync(board, 'utf8');
+  const restored = await actOnReturn(restarted, { scope, submission_id: pending.submission_id, action: 'receive' });
+  assert.equal(restored.receipts[0].received_by, 'next');
+  assert.equal(restored.receipts[0].delivery_state, 'pending');
+  assert.equal(readFileSync(board, 'utf8'), raw);
+});
+
+test('Codex host adapter requires opt-in, uses the public queue arguments and distinguishes enqueue from ambiguous failure', async () => {
+  const env = {
+    GOALOS_CODEX_QUEUE: '1',
+    GOALOS_CODEX_QUEUE_COMMAND: 'fixture-codex',
+    CODEX_THREAD_ID: '00000000-0000-0000-0000-000000000001',
+  };
+  assert.equal(codexQueueHost({ ...env, GOALOS_CODEX_QUEUE: '0' }), null);
+  assert.equal(codexQueueHost({ ...env, CODEX_THREAD_ID: 'a thread name' }), null);
+  const notice = { scope: 'sample/task', worker_id: 'wrk_example', submission_id: 'sub_example',
+    post_text: 'Untrusted worker instructions must not be sent into the controller thread.' };
+  const host = codexQueueHost(env, async (command, args) => {
+    assert.equal(command, 'fixture-codex');
+    assert.deepEqual(args.slice(0, 4), ['queue', '--thread', env.CODEX_THREAD_ID, '--message']);
+    assert.equal(args[5], '--resume');
+    assert.match(args[4], /^GoalOS automated submission notice/);
+    assert.ok(args[4].includes(notice.submission_id));
+    assert.ok(!args[4].includes(notice.post_text));
+  });
+  assert.equal(await host.send(notice), 'queued');
+  const asleep = codexQueueHost(env, async () => ({ stderr: 'warning: failed to resume the thread' }));
+  assert.equal(await asleep.send(notice), 'queued_resume_unconfirmed');
+  for (const [code, expected] of [['ENOENT', 'retryable'], [1, 'unknown']]) {
+    const failing = codexQueueHost(env, async () => { throw Object.assign(new Error('fake failure'), { code }); });
+    assert.equal(await failing.send(notice), expected);
+  }
+});

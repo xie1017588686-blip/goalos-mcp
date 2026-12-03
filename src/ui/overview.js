@@ -84,6 +84,9 @@ export function overviewView({ t, label, showDocument, showContext }) {
       const desc = (at < 0 ? description : description.slice(at + ov.goal.title.length)).replace(/^[\s，：:。—]+/u,'');
       if (desc) { const copy = make('p','',desc); copy.title = desc; goal.append(copy); }
     }
+    if (ov.goal?.source && item.files[ov.goal.source]) {
+      goal.append(button(ov.goal.source,()=>showDocument(ov.goal.source),'sw-evidence'));
+    }
     page.append(goal);
     const running = ov.active.filter(r=>r.state==='running' && match(r.seat));
     const live = make('section','sw-box sw-live');
@@ -98,32 +101,47 @@ export function overviewView({ t, label, showDocument, showContext }) {
     }
     page.append(live);
     const steps = ov.checklistSteps || [];
-    const scoped = steps.filter(s=>match(s.seat));
-    const outputs = (activity.outputs || []).filter(o=>match(o.seat));
-    const useSteps = steps.length > 0;
-    const units = useSteps ? scoped : outputs;
-    const done = units.filter(s=>useSteps ? s.checked === true : s.state === 'accepted');
+    const scoped = steps.filter(s=>!s.seat || match(s.seat));
+    const progress = ov.completion;
     const issues = ov.issues.map(id=>records.get(id)).filter(e=>e && match(activity.runs?.find(r=>r.id===e.workerId)?.seat ?? e.author));
-    if (units.length || issues.length) {
+    {
       const box = fold('plan','sw-box sw-plan',true);
       const head = make('summary','sw-summary');
-      const dial = make('i','sw-dial');
-      dial.style.setProperty('--done', (units.length ? 100*done.length/units.length : 0)+'%');
-      head.append(dial,make('strong','',useSteps ? t(done.length+' / '+units.length+' 项原单步骤已勾选',done.length+' / '+units.length+' checklist steps') : t(done.length+' / '+units.length+' 项交付已验收',done.length+' / '+units.length+' reviewed')));
+      if (progress) {
+        const dial = make('i','sw-dial');
+        dial.style.setProperty('--done', (100 * progress.completed / progress.total)+'%');
+        const fraction = progress.completed+' / '+progress.total;
+        head.append(dial,make('strong','',t('当前计划 '+fraction+' 项可核验步骤已完成','Current plan · '+fraction+' verifiable steps complete')));
+      } else {
+        head.append(make('strong','',t(steps.length?'当前计划':'当前步骤',steps.length?'Current plan':'Current steps')));
+      }
       if (issues.length) head.append(make('small','sw-issue',t(issues.length+' 项遇阻',issues.length+' blocked')));
       box.append(head);
+      if (ov.plan) box.append(button(ov.plan.section || ov.plan.source,()=>showDocument(ov.plan.source,ov.plan.anchor),'sw-evidence'));
+      if (!progress) box.append(make('p','sw-empty', t('当前没有可核验的步骤','No verifiable current steps')));
       for (const e of issues) box.append(row(eventSummary(e),'',e.author,'blocked',()=>source(e)));
-      const pending = units.filter(s=>!done.includes(s));
-      const remainder = fold('pending','sw-pending',false);
-      remainder.append(make('summary','sw-summary',t('未完成','Remaining') + ' · ' + pending.length));
-      for (const s of units) {
-        const title = clean(s.title || s.file);
-        const [first,...rest] = title.split(/[：:，。；\n]/u);
-        const host = done.includes(s) || !done.length ? box : remainder;
-        host.append(row(first || title,rest.filter(Boolean).join('，'),s.seat,done.includes(s)?'done':'pending',
-          s.source || s.file && item.files[s.file] ? ()=>showDocument(s.source || s.file) : null));
+      const completed = scoped.filter(step=>step.complete);
+      const done = fold('completed','sw-pending',completed.length===scoped.length);
+      done.append(make('summary','sw-summary',t('已完成','Completed') + ' · ' + completed.length));
+      for (const step of scoped) {
+        const status = {
+          accepted: t('主控验收通过','Review accepted'), checked: t('原单已勾选','Marked on the plan'),
+          received: t('主控已收件 · 待验收','Controller received · awaiting review'),
+          pending: t('待完成','Pending'), reopened: t('已重开','Reopened'), unverified: t('未列核验状态','No recorded status'),
+        }[step.state] ?? label(step.state);
+        const title = (step.number ? step.number + ' ' : '') + clean(step.title);
+        const evidence = step.evidence ?? (step.output && item.files[step.output] ? {source:step.output} : step);
+        const mark = step.complete ? 'done' : ['blocked','returned','reopened','missing','failed','no_receipt'].includes(step.state) ? 'blocked' : step.state;
+        (step.complete ? done : box).append(row(title,status,step.seat,mark,()=>source(evidence)));
       }
-      if (done.length && pending.length) box.append(remainder);
+      if (completed.length) box.append(done);
+      if (ov.historicalPlans?.length) {
+        const history = fold('historical-plans','sw-pending',false);
+        history.append(make('summary','sw-summary',t('历史记录中的清单','Plans in the historical record')));
+        for (const plan of ov.historicalPlans) history.append(button(
+          [plan.section,plan.source].filter(Boolean).join(' · '),()=>showDocument(plan.source,plan.anchor),'sw-evidence'));
+        box.append(history);
+      }
       page.append(box);
     }
     const cards = [];
