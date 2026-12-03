@@ -1,15 +1,16 @@
 import { collaborationView } from './collaboration-view.js';
 import { activityControls } from './activity.js';
 import { dialogueView } from './dialogue-view.js';
+import { learningView } from './learning-view.js';
 
 const el = id => document.getElementById(id);
 const make = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
 const words = {
   zh: { filterBoard:'搜索与筛选', projects: '项目', workspace: '工作区', graph: '关系图', docs: '原件', board: '聊天板', timeline: '过程动态',
-    overview: '概览', members: '成员', back: '返回', live: '实时', reconnecting: '正在重连', openBoard: '打开留言板原件',
+    overview: '概览', members: '成员', learning: '经验', back: '返回', live: '实时', reconnecting: '正在重连', openBoard: '打开留言板原件',
     noTask: '这个项目还没有任务记录。', noFiles: '本任务还没有 Markdown 原件。' },
   en: { filterBoard:'Search and filters', projects: 'Projects', workspace: 'Workspace', graph: 'Graph', docs: 'Originals', board: 'Chat board', timeline: 'Timeline',
-    overview: 'Overview', members: 'Members', back: 'Back', live: 'Live', reconnecting: 'Reconnecting', openBoard: 'Open original board',
+    overview: 'Overview', members: 'Members', learning: 'Learnings', back: 'Back', live: 'Live', reconnecting: 'Reconnecting', openBoard: 'Open original board',
     noTask: 'This project has no task records.', noFiles: 'No Markdown documents for this task.' },
 };
 const expanded = new Set();
@@ -22,11 +23,18 @@ let subscriptionView;
 const payloadView = () => ['overview','graph'].includes(contextMode) ? contextMode : 'detail';
 let documentAnchor = '';
 let renderedFile, renderedText;
+let learningKey = '';
 
 const currentItem = () => state?.item && state.item.project === selectedProject && state.item.scope === selectedScope ? state.item : null;
-const boardName = item => Object.keys(item?.files ?? {}).find(file => /^(留言板|board)\.md$/i.test(file));
-const processName = item => Object.keys(item?.files ?? {}).find(file => /^(过程|process)\.md$/i.test(file));
+const boardName = item => item?.board_file && Object.hasOwn(item.files ?? {}, item.board_file)
+  ? item.board_file : Object.keys(item?.files ?? {}).find(file => /^(留言板|board)\.md$/i.test(file));
+const processName = item => item?.process_file && Object.hasOwn(item.files ?? {}, item.process_file)
+  ? item.process_file : Object.keys(item?.files ?? {}).find(file => /^(过程|process)\.md$/i.test(file));
 const dialogue = dialogueView({ openDocument: file => showPane('docs', file) });
+const learning = learningView(el('learning-view'), {
+  openDocument: (file, anchor) => showPane('docs', file, anchor),
+  onWorkspaceInitialized: () => open(),
+});
 const collaboration = collaborationView(el('collaboration-view'), {
   openDocument: (file, anchor) => showPane('docs', file, anchor),
   readOnly: () => state?.readOnly !== false,
@@ -85,16 +93,22 @@ function open(scope, doc) {
     state = next;
     connected = true;
     displayedFile = doc;
+    if (next.needsInit && !next.projects?.length && contextMode === 'overview') {
+      contextMode = primaryView = 'learning';
+    }
     render();
     if (contextMode === 'docs' && !selectedFile && currentItem()) showPane('docs');
   });
 }
 
 function showPane(next, doc, anchor) {
-  if (['overview','board','members','graph'].includes(next)) primaryView = next;
+  if (['overview','board','members','graph','learning'].includes(next)) primaryView = next;
   contextMode = next;
   documentAnchor = anchor ?? '';
   const item = currentItem();
+  if (next === 'learning') {
+    learning.refresh(selectedScope, item, state?.lang ?? 'zh');
+  }
   if (next === 'docs' && item) {
     const files = Object.keys(item.files);
     const file = doc ?? (files.includes(selectedFile) ? selectedFile : processName(item) ?? boardName(item) ?? files[0]);
@@ -205,6 +219,19 @@ function updateConnection() {
   label.dataset.connected = String(connected);
 }
 
+function renderLearningBadge(badge, language) {
+  const pill = el('learning-status');
+  const countEl = el('learning-count');
+  const zh = language === 'zh';
+  const pending = badge?.pending_count ?? 0;
+  const running = Boolean(badge?.running);
+  countEl.textContent = running ? '•' : (pending ? String(pending) : '');
+  pill.hidden = !running && !pending;
+  pill.dataset.state = running ? 'running' : pending ? 'pending' : 'idle';
+  if (running) pill.textContent = zh ? '学习中…' : 'Learning…';
+  else if (pending) pill.textContent = zh ? `待确认 ${pending} 条经验` : `${pending} lessons pending`;
+}
+
 function render() {
   if (!state) return;
   const language = state.lang ?? 'zh';
@@ -216,6 +243,7 @@ function render() {
   el('crumb').textContent = selectedProject ?? labels.workspace;
   el('title').textContent = item?.task ?? selectedProject ?? labels.workspace;
   renderDelivery(item, language);
+  renderLearningBadge(state.learning, language);
   renderNav(projects, item);
   el('project-workspace').dataset.view = contextMode;
   for (const tab of el('task-tabs').querySelectorAll('[data-view]')) {
@@ -228,7 +256,17 @@ function render() {
   el('assignment-view').hidden = contextMode !== 'overview';
   el('doc-view').hidden = contextMode !== 'docs';
   el('collaboration-view').hidden = !['timeline', 'graph', 'members'].includes(contextMode);
+  el('learning-view').hidden = contextMode !== 'learning';
   el('composer').hidden = !item;
+  if (contextMode === 'learning') {
+    const nextLearningKey = JSON.stringify([selectedScope, state.learning, state.needsInit, state.readOnly, language]);
+    if (nextLearningKey !== learningKey) {
+      learningKey = nextLearningKey;
+      learning.refresh(selectedScope, item, language);
+    } else {
+      learning.setContext(selectedScope, item, language);
+    }
+  }
   const files = Object.keys(item?.files ?? {});
   el('files').replaceChildren(...files.map(file => new Option(file, file, false, file === selectedFile)));
   el('files').disabled = !files.length;
@@ -261,6 +299,7 @@ function render() {
 
 el('files').onchange = () => showPane('docs', el('files').value);
 el('delivery-status').onclick = () => showPane('overview');
+el('learning-status').onclick = () => showPane('learning');
 el('context-back').onclick = () => showPane(primaryView);
 for (const tab of el('task-tabs').querySelectorAll('[data-view]')) tab.onclick = () => showPane(tab.dataset.view);
 el('menu').onclick = () => setMenu(!el('sidebar').classList.contains('open'));
@@ -271,7 +310,7 @@ document.addEventListener('keydown', event => {
   if (contextMode !== primaryView) showPane(primaryView);
 });
 const initial = new URLSearchParams(location.search);
-const views = new Map([['overview', 'overview'], ['board', 'board'], ['graph', 'graph'], ['members', 'members'], ['docs', 'docs'], ['live', 'graph']]);
+const views = new Map([['overview', 'overview'], ['board', 'board'], ['graph', 'graph'], ['members', 'members'], ['learning', 'learning'], ['docs', 'docs'], ['live', 'graph']]);
 const requestedView = initial.get('view');
 if (views.has(requestedView)) {
   contextMode = views.get(requestedView);

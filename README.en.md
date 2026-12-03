@@ -6,13 +6,22 @@ A local Markdown workbench for MCP clients and human readers. Workers acknowledg
 
 ## Start
 
-Requires Node.js 22.5 or newer. No external npm dependencies. From the repository root:
+Requires Node.js 22.5 or newer. No external npm dependencies. Choose either initialization path to create `~/.goalos/config.json` (both support `--dry-run` preview):
 
 ```sh
-node --experimental-sqlite bin/goalos-mcp.mjs init-config
+# Option 1: scaffold default workspace folders, starter task, and auto-detect local engines
+node --experimental-sqlite bin/goalos-mcp.mjs init --dir ./GoalOS-Workspace --lang en
+
+# Option 2: bind an existing workspace directory without creating starter folders
+node --experimental-sqlite bin/goalos-mcp.mjs init --bind /path/to/your/workspace --lang en --task-dir docs/tasks
+
+# Scaffold a new task following your configured layout
+node --experimental-sqlite bin/goalos-mcp.mjs new-task starter-project next-task --authorize
 ```
 
-Edit `~/.goalos/config.json`. Set `workspaceRoot` to your workspace, set `lang` to `en` for English, and keep `runtimeRoot` outside the source checkout. The workbench discovers top-level projects and task directories under `docs/tasks/<task>/` or `文档/任务记录/<task>/`. An English task can contain `brief.md`, `process.md`, `board.md`, and its deliverables. [Example config](templates/goalos.config.example.json)
+Directory conventions (`layout.taskDirs`, `layout.files`, `layout.ignoreDirs`), external project mounts (`extraProjects`), three-tier Skills (`skills`), and async auto-learning (`autoLearn`) are all JSON-configurable in `~/.goalos/config.json`. [Example config](templates/goalos.config.example.json)
+
+The browser workbench includes a **Learnings** tab with live toggles (auto closed-loop learning, optional background idle delta scan, engine selection, and one-click manual review), a pending-review queue, verified lessons library, and recent run logs. Background learning runs asynchronously and surfaces candidates to the controller for non-interrupting user confirmation before activating by scope (`task` / `project` / `common`). [Controller skill](skills/goalos-controller/SKILL.md) · [Executor skill](skills/goalos-executor/SKILL.md) · [Verifier skill](skills/goalos-verifier/SKILL.md) · [Workbench skill](skills/goalos-workbench/SKILL.md)
 
 Register this command with your MCP client, replacing the executable path with the actual absolute path:
 

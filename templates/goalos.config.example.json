@@ -4,6 +4,50 @@
   "runtimeRoot": "../goalos-runtime",
   "tempRoot": "../goalos-temp",
   "trashRoot": "../pending-delete",
+  "layout": {
+    "taskDirs": [
+      "文档/任务记录",
+      "docs/tasks"
+    ],
+    "files": {
+      "readme": [
+        "README.md",
+        "总览.md"
+      ],
+      "brief": [
+        "需求说明.md",
+        "brief.md"
+      ],
+      "process": [
+        "过程.md",
+        "process.md"
+      ],
+      "board": [
+        "留言板.md",
+        "board.md"
+      ]
+    },
+    "ignoreDirs": [
+      "运行数据",
+      "应用数据",
+      "本地缓存",
+      "密钥",
+      "node_modules",
+      ".git"
+    ]
+  },
+  "extraProjects": {},
+  "skills": {
+    "useBuiltin": true,
+    "extraPaths": [],
+    "byProject": {}
+  },
+  "autoLearn": {
+    "enabled": true,
+    "engine": "auto",
+    "idleObserver": false,
+    "idleMinutes": 10
+  },
   "ui": {
     "host": "127.0.0.1",
     "port": 3847,

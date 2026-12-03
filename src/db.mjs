@@ -89,10 +89,79 @@ CREATE TABLE IF NOT EXISTS learnings (
   verified_status TEXT NOT NULL DEFAULT 'unverified',
   hit_count INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL,
+  scope_level TEXT NOT NULL DEFAULT 'project',
+  task_scope TEXT NOT NULL DEFAULT '',
+  project_name TEXT NOT NULL DEFAULT '',
   UNIQUE(project, role, pattern)
 );
 CREATE INDEX IF NOT EXISTS idx_learnings_project ON learnings(project, role, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS learning_cursors (
+  scope TEXT PRIMARY KEY,
+  board_lines INTEGER NOT NULL DEFAULT 0,
+  process_hash TEXT NOT NULL DEFAULT '',
+  files_hash TEXT NOT NULL DEFAULT '',
+  last_run_id TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS learning_runs (
+  run_id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  project TEXT NOT NULL,
+  trigger_source TEXT NOT NULL,
+  context_note TEXT NOT NULL DEFAULT '',
+  engine TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  candidate_count INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL DEFAULT '',
+  error_message TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_learning_runs_scope ON learning_runs(scope, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS learning_candidates (
+  candidate_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  project TEXT NOT NULL,
+  project_name TEXT NOT NULL DEFAULT '',
+  task_name TEXT NOT NULL DEFAULT '',
+  suggested_scope TEXT NOT NULL DEFAULT 'project',
+  role TEXT NOT NULL DEFAULT 'all',
+  pattern TEXT NOT NULL,
+  when_it_happens TEXT NOT NULL,
+  bad_example TEXT NOT NULL,
+  good_example TEXT NOT NULL,
+  check_how TEXT NOT NULL,
+  scope_limit TEXT NOT NULL,
+  evidence_path TEXT NOT NULL,
+  rationale TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending_review',
+  decided_scope TEXT,
+  decision_note TEXT,
+  notified_at TEXT,
+  created_at TEXT NOT NULL,
+  decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_learning_candidates_status ON learning_candidates(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_learning_candidates_scope ON learning_candidates(scope, status);
 `;
+
+function migrateLearningsTable(db) {
+  const cols = new Set(db.prepare('PRAGMA table_info(learnings)').all().map(c => c.name));
+  if (!cols.has('scope_level')) {
+    db.exec("ALTER TABLE learnings ADD COLUMN scope_level TEXT NOT NULL DEFAULT 'project'");
+    db.exec("UPDATE learnings SET scope_level = 'common' WHERE project = 'common'");
+  }
+  if (!cols.has('task_scope')) {
+    db.exec("ALTER TABLE learnings ADD COLUMN task_scope TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.has('project_name')) {
+    db.exec("ALTER TABLE learnings ADD COLUMN project_name TEXT NOT NULL DEFAULT ''");
+  }
+}
 
 export function openDb(config) {
   ensureRuntimeLayout(config);
@@ -102,18 +171,27 @@ export function openDb(config) {
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);
+  migrateLearningsTable(db);
   return db;
 }
 
 export function createContext(explicitConfigPath) {
   const config = loadConfig(explicitConfigPath);
   const db = openDb(config);
+  const learningProcesses = new Set();
   return {
     config,
     db,
     activeProcesses: new Map(),
     gpuQueues: new Map(),
+    learningInFlight: new Map(),
+    learningPending: new Map(),
+    learningProcesses,
     close() {
+      for (const child of learningProcesses) {
+        try { child.kill(); } catch {}
+      }
+      learningProcesses.clear();
       db.close();
     },
   };

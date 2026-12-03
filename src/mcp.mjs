@@ -1,9 +1,12 @@
 import { createInterface } from 'node:readline';
+import { getPendingLearningPayload, reviewLearningCandidate, triggerAutoLearning } from './auto-learn.mjs';
 import { postMessage, readBoard, waitBoard, recordProgress } from './board.mjs';
 import { scanCleanup, stageCleanup } from './cleanup.mjs';
+import { refreshBoardConfig } from './config.mjs';
 import { claimController, parkHandoff, readHandoff } from './handoff.mjs';
 import { queryLearning, recordLearning } from './learning.mjs';
 import { dispatchWorker, getWorkerStatus } from './runner.mjs';
+import { createTaskScaffold, initWorkspace } from './workspace-init.mjs';
 
 const READ_ONLY_TOOLS = [
   {
@@ -19,7 +22,7 @@ const READ_ONLY_TOOLS = [
         if (!ctx.config.workspaceView || item.scope !== scope || !item.directory) throw new Error('Unknown disk task.');
         url.searchParams.set('scope', scope);
       }
-      return { url: url.href };
+      return { url: url.href, ...(ctx.config.needsInit && { needs_init: true }) };
     },
   },
   {
@@ -216,6 +219,7 @@ const CONTROLLER_TOOLS = [
       properties: {
         scope: { type: 'string' },
         project: { type: 'string' },
+        scope_level: { type: 'string', enum: ['task', 'project', 'common'] },
         role: { type: 'string', enum: ['controller', 'executor', 'verifier', 'all'] },
         pattern: { type: 'string' },
         when_it_happens: { type: 'string' },
@@ -231,6 +235,110 @@ const CONTROLLER_TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     run: (ctx, args) => recordLearning(ctx, args),
+  },
+  {
+    name: 'learning_trigger',
+    description: 'Trigger an asynchronous read-only background learning pass for a scope (use when the user corrects or redirects mid-task in chat, or after a major pitfall). Never blocks active work; results return via pending_learning_reviews.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        reason: { type: 'string', description: 'Short trigger reason, e.g. chat_correction, mid_task_pitfall, manual.' },
+        context_note: { type: 'string', description: 'Concise summary of the user correction or pitfall from chat.' },
+        force: { type: 'boolean' },
+      },
+      required: ['scope'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    run(ctx, { scope, reason, context_note, force }) {
+      const { _promise, ...result } = triggerAutoLearning(ctx, {
+        scope,
+        trigger_source: reason || 'chat_correction',
+        context_note: context_note || '',
+        force: force === true,
+      });
+      return result;
+    },
+  },
+  {
+    name: 'learning_review',
+    description: 'Approve (with user-confirmed target_scope: task / project / common) or reject a pending learning candidate after discussing it with the user in chat.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        candidate_id: { type: 'string' },
+        action: { type: 'string', enum: ['approve', 'reject'] },
+        target_scope: { type: 'string', enum: ['task', 'project', 'common'] },
+        edits: {
+          type: 'object',
+          properties: {
+            role: { type: 'string', enum: ['controller', 'executor', 'verifier', 'all'] },
+            pattern: { type: 'string' },
+            when_it_happens: { type: 'string' },
+            bad_example: { type: 'string' },
+            good_example: { type: 'string' },
+            check_how: { type: 'string' },
+            scope_limit: { type: 'string' },
+            evidence_path: { type: 'string' },
+          },
+          additionalProperties: false,
+        },
+        note: { type: 'string' },
+      },
+      required: ['candidate_id', 'action'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => reviewLearningCandidate(ctx, args),
+  },
+  {
+    name: 'workspace_init',
+    description: 'Initialize a GoalOS workspace (mode="scaffold" creates default folders & starter task, mode="bind" binds an existing directory into config.json without creating files) or scaffold a new task (mode="new_task"). Always ask the user before writing to disk, or preview with dry_run=true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['scaffold', 'bind', 'new_task'] },
+        workspace_root: { type: 'string' },
+        lang: { type: 'string', enum: ['zh', 'en'] },
+        task_dirs: { type: 'array', items: { type: 'string' } },
+        project: { type: 'string' },
+        task: { type: 'string' },
+        goal: { type: 'string' },
+        authorize: { type: 'boolean' },
+        dry_run: { type: 'boolean' },
+        force: { type: 'boolean' },
+      },
+      required: ['mode'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run(ctx, args) {
+      if (args.mode === 'new_task') {
+        return createTaskScaffold(ctx.config, {
+          project: args.project,
+          task: args.task,
+          goal: args.goal,
+          authorize: args.authorize === true,
+        });
+      }
+      const res = initWorkspace({
+        configPath: ctx.config.configPath,
+        workspaceRoot: args.workspace_root,
+        lang: args.lang ?? ctx.config.lang,
+        mode: args.mode,
+        projectName: args.project,
+        taskName: args.task,
+        taskDirs: args.task_dirs,
+        autoGrantStarter: args.authorize !== false,
+        dryRun: args.dry_run === true,
+        force: args.force === true,
+      });
+      if (res.status === 'initialized') {
+        try { refreshBoardConfig(ctx.config); } catch {}
+      }
+      return res;
+    },
   },
   {
     name: 'cleanup_stage',
@@ -279,7 +387,7 @@ export async function runMcpServer(ctx, { controllerMode = false, input = proces
       reply.result = {
         protocolVersion: '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'goalos-mcp', version: '0.4.0' },
+        serverInfo: { name: 'goalos-mcp', version: '0.5.0' },
       };
     } else if (method === 'ping') {
       reply.result = {};
@@ -299,7 +407,13 @@ export async function runMcpServer(ctx, { controllerMode = false, input = proces
         reply.result = { isError: true, content: [{ type: 'text', text: msg }] };
       } else {
         try {
-          const result = await tool.run(ctx, params?.arguments ?? {});
+          let result = await tool.run(ctx, params?.arguments ?? {});
+          if (controllerMode && result && typeof result === 'object' && !Array.isArray(result)
+              && !result.pending_learning_reviews && toolName !== 'workspace_init') {
+            const targetScope = params?.arguments?.scope ?? result.scope;
+            const pending = getPendingLearningPayload(ctx, targetScope);
+            if (pending) result = { ...result, pending_learning_reviews: pending };
+          }
           reply.result = { content: [{ type: 'text', text: JSON.stringify(result) }] };
         } catch (err) {
           reply.result = { isError: true, content: [{ type: 'text', text: err.message }] };

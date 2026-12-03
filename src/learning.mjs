@@ -1,10 +1,12 @@
 import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { ensureRuntimeLayout, projectFromScope, resolveProject, validateScope } from './config.mjs';
+import { ensureRuntimeLayout, validateScope } from './config.mjs';
+import { discoverWorkspace, diskProjectId, resolveScopeTarget } from './workspace.mjs';
 
 const VALID_ROLES = new Set(['controller', 'executor', 'verifier', 'all']);
 const VALID_STATUS = new Set(['unverified', 'verified', 'deprecated']);
+const VALID_SCOPE_LEVELS = new Set(['task', 'project', 'common']);
 
 function requireText(value, field) {
   if (typeof value !== 'string' || !value.trim()) {
@@ -13,7 +15,24 @@ function requireText(value, field) {
   return value.trim();
 }
 
-function writeLearningSnapshot(ctx, project) {
+function resolveProjectLabel(config, projectId) {
+  if (projectId === 'common') return 'common';
+  if (diskProjectId(projectId)) {
+    const found = discoverWorkspace(config).find(p => p.projectId === projectId);
+    if (found) return found.name;
+  }
+  return projectId;
+}
+
+function isKnownProject(config, projectId) {
+  if (projectId === 'common' || Boolean(config.projects[projectId])) return true;
+  if (diskProjectId(projectId)) {
+    return discoverWorkspace(config).some(p => p.projectId === projectId);
+  }
+  return false;
+}
+
+export function writeLearningSnapshot(ctx, project) {
   ensureRuntimeLayout(ctx.config);
   const rows = ctx.db.prepare(
     `SELECT project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
@@ -36,6 +55,7 @@ function writeLearningSnapshot(ctx, project) {
 export function recordLearning(ctx, {
   scope,
   project,
+  scope_level,
   role = 'all',
   pattern,
   when_it_happens,
@@ -47,17 +67,39 @@ export function recordLearning(ctx, {
   verified_status = 'unverified',
 }) {
   let resolvedProject = project ? String(project).trim() : null;
+  let projectName = '';
+  let taskScope = '';
+
   if (scope) {
-    validateScope(scope);
-    resolveProject(ctx.config, scope);
-    resolvedProject = projectFromScope(scope);
+    const target = resolveScopeTarget(ctx.config, scope);
+    resolvedProject = target.projectId;
+    projectName = target.projectName;
+    taskScope = scope;
   }
-  if (!resolvedProject || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(resolvedProject)) {
-    throw new Error('learning_record requires a valid registered "scope" or lowercase ASCII "project" (e.g. "common").');
+
+  let level = scope_level ? String(scope_level).trim().toLowerCase() : null;
+  if (level && !VALID_SCOPE_LEVELS.has(level)) {
+    throw new Error(`Invalid scope_level "${scope_level}". Expected task, project, or common.`);
   }
-  if (resolvedProject !== 'common' && !ctx.config.projects[resolvedProject]) {
-    throw new Error(`Project "${resolvedProject}" is not registered (use "common" or a registered project).`);
+  if (level === 'common') {
+    resolvedProject = 'common';
+    projectName = 'common';
+    taskScope = '';
+  } else {
+    if (!resolvedProject || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(resolvedProject)) {
+      throw new Error('learning_record requires a valid registered "scope" or lowercase ASCII "project" (e.g. "common").');
+    }
+    if (!isKnownProject(ctx.config, resolvedProject)) {
+      throw new Error(`Project "${resolvedProject}" is not registered (use "common" or a registered project).`);
+    }
+    if (!level) level = resolvedProject === 'common' ? 'common' : 'project';
+    if (level === 'task' && !taskScope) {
+      throw new Error('scope_level "task" requires a task "scope".');
+    }
+    if (level !== 'task') taskScope = '';
+    if (!projectName) projectName = resolveProjectLabel(ctx.config, resolvedProject);
   }
+
   if (!VALID_ROLES.has(role)) {
     throw new Error(`Invalid role "${role}". Expected one of: controller, executor, verifier, all.`);
   }
@@ -78,8 +120,9 @@ export function recordLearning(ctx, {
 
   ctx.db.prepare(
     `INSERT INTO learnings (
-       project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+       project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path,
+       verified_status, hit_count, updated_at, scope_level, task_scope, project_name
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
      ON CONFLICT(project, role, pattern) DO UPDATE SET
        when_it_happens = excluded.when_it_happens,
        bad_example = excluded.bad_example,
@@ -88,6 +131,9 @@ export function recordLearning(ctx, {
        scope_limit = excluded.scope_limit,
        evidence_path = excluded.evidence_path,
        verified_status = excluded.verified_status,
+       scope_level = excluded.scope_level,
+       task_scope = excluded.task_scope,
+       project_name = CASE WHEN excluded.project_name != '' THEN excluded.project_name ELSE learnings.project_name END,
        hit_count = learnings.hit_count + 1,
        updated_at = excluded.updated_at`
   ).run(
@@ -101,7 +147,10 @@ export function recordLearning(ctx, {
     fields.scope_limit,
     fields.evidence_path,
     verified_status,
-    updatedAt
+    updatedAt,
+    level,
+    taskScope,
+    projectName
   );
 
   const row = ctx.db.prepare(
@@ -123,16 +172,21 @@ export function queryLearning(ctx, {
   role,
   query,
   include_common = true,
+  verified_only = false,
+  include_deprecated = true,
+  include_all_tasks = false,
+  include_meta = false,
   limit = 10,
 } = {}) {
   let targetProject = project ? String(project).trim() : null;
+  let exactTaskScope = null;
   if (scope) {
-    validateScope(scope);
-    resolveProject(ctx.config, scope);
-    targetProject = projectFromScope(scope);
+    const target = resolveScopeTarget(ctx.config, scope);
+    targetProject = target.projectId;
+    exactTaskScope = scope;
   }
 
-  const safeLimit = Math.min(50, Math.max(1, Number(limit) || 10));
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 10));
   const clauses = [];
   const params = [];
 
@@ -144,6 +198,22 @@ export function queryLearning(ctx, {
       clauses.push('project = ?');
       params.push(targetProject);
     }
+  }
+
+  if (!include_all_tasks) {
+    if (exactTaskScope) {
+      clauses.push("(scope_level != 'task' OR task_scope = ?)");
+      params.push(exactTaskScope);
+    } else if (targetProject && targetProject !== 'common') {
+      // Project-wide queries without a specific task scope omit other tasks' private lessons unless requested.
+      clauses.push("scope_level != 'task'");
+    }
+  }
+
+  if (verified_only) {
+    clauses.push("verified_status = 'verified'");
+  } else if (!include_deprecated) {
+    clauses.push("verified_status != 'deprecated'");
   }
 
   if (role && role !== 'all') {
@@ -158,10 +228,16 @@ export function queryLearning(ctx, {
   }
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const columns = include_meta
+    ? 'id, project, project_name, scope_level, task_scope, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at'
+    : 'project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at';
+
   const items = ctx.db.prepare(
-    `SELECT project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
+    `SELECT ${columns}
      FROM learnings ${where}
-     ORDER BY CASE verified_status WHEN 'verified' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END, hit_count DESC, updated_at DESC
+     ORDER BY CASE verified_status WHEN 'verified' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END,
+       CASE scope_level WHEN 'task' THEN 0 WHEN 'project' THEN 1 ELSE 2 END,
+       hit_count DESC, updated_at DESC
      LIMIT ?`
   ).all(...params, safeLimit);
 
@@ -170,4 +246,72 @@ export function queryLearning(ctx, {
     count: items.length,
     items,
   };
+}
+
+export function selectInjectedLearnings(ctx, { scope, role = 'executor', limit } = {}) {
+  const max = Number.isInteger(limit) ? limit : (ctx.config.autoLearn?.maxInject ?? 8);
+  if (max <= 0) return [];
+  try {
+    const res = queryLearning(ctx, {
+      scope,
+      role,
+      include_common: true,
+      verified_only: true,
+      include_deprecated: false,
+      include_meta: true,
+      limit: max,
+    });
+    return res.items;
+  } catch {
+    return [];
+  }
+}
+
+export function updateLearningEntry(ctx, { id, verified_status, scope_level, scope }) {
+  const numericId = Number(id);
+  if (!Number.isInteger(numericId) || numericId <= 0) throw new Error('Invalid learning id.');
+  const existing = ctx.db.prepare('SELECT * FROM learnings WHERE id = ?').get(numericId);
+  if (!existing) throw new Error(`Learning #${numericId} not found.`);
+
+  const nextStatus = verified_status ?? existing.verified_status;
+  if (!VALID_STATUS.has(nextStatus)) throw new Error(`Invalid verified_status "${nextStatus}".`);
+
+  let nextLevel = scope_level ?? existing.scope_level ?? (existing.project === 'common' ? 'common' : 'project');
+  if (!VALID_SCOPE_LEVELS.has(nextLevel)) throw new Error(`Invalid scope_level "${nextLevel}".`);
+
+  let nextProject = existing.project;
+  let nextProjectName = existing.project_name;
+  let nextTaskScope = existing.task_scope;
+  const oldProject = existing.project;
+
+  if (nextLevel === 'common') {
+    nextProject = 'common';
+    nextProjectName = 'common';
+    nextTaskScope = '';
+  } else if (nextLevel === 'task') {
+    const targetScope = scope || existing.task_scope;
+    if (!targetScope) throw new Error('Changing to task scope requires a valid scope.');
+    validateScope(targetScope);
+    const target = resolveScopeTarget(ctx.config, targetScope);
+    nextProject = target.projectId;
+    nextProjectName = target.projectName;
+    nextTaskScope = targetScope;
+  } else {
+    if (nextProject === 'common') {
+      if (!scope) throw new Error('Moving from common to project requires a valid scope.');
+      const target = resolveScopeTarget(ctx.config, scope);
+      nextProject = target.projectId;
+      nextProjectName = target.projectName;
+    }
+    nextTaskScope = '';
+  }
+
+  const updatedAt = new Date().toISOString();
+  ctx.db.prepare(
+    `UPDATE learnings SET project = ?, project_name = ?, scope_level = ?, task_scope = ?, verified_status = ?, updated_at = ? WHERE id = ?`
+  ).run(nextProject, nextProjectName, nextLevel, nextTaskScope, nextStatus, updatedAt, numericId);
+
+  writeLearningSnapshot(ctx, nextProject);
+  if (oldProject !== nextProject) writeLearningSnapshot(ctx, oldProject);
+  return ctx.db.prepare('SELECT * FROM learnings WHERE id = ?').get(numericId);
 }

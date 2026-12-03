@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ensureRuntimeLayout, isPathInside, resolveProject, validateScope } from './config.mjs';
+import { getPendingLearningPayload, isAcceptanceMessage, triggerAutoLearning } from './auto-learn.mjs';
+import { ensureRuntimeLayout, isPathInside, preferredLayoutFile, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 import { securePath, fileText } from './ui/fs-api.mjs';
 
@@ -9,9 +10,10 @@ function diskBoard(ctx, scope, write = false, processNote = false) {
   const item = findWorkspaceItem(ctx.config, scope);
   if (!item.directory) throw new Error('Unknown task board.');
   if (write) bindBoardTask(ctx.config, item);
-  return securePath([ctx.config.workspaceRoot], path.join(item.directory,
-    processNote ? (ctx.config.lang === 'en' ? 'process.md' : '过程.md') :
-      (ctx.config.lang === 'en' ? 'board.md' : '留言板.md')), { write });
+  const fileName = processNote
+    ? (item.process_file ?? preferredLayoutFile(ctx.config, 'process'))
+    : (item.board_file ?? preferredLayoutFile(ctx.config, 'board'));
+  return securePath(workspaceRoots(ctx.config), path.join(item.directory, fileName), { write });
 }
 
 function appendNote(target,sender,body) {
@@ -66,7 +68,11 @@ export function postMessage(ctx, {
     const target = diskBoard(ctx, scope, true);
     const body = text.trim() + (artifact_path ? '\n' + String(artifact_path).replace(/[\r\n]/g, ' ') : '');
     appendNote(target,sender,body);
-    return { scope, board: target, head_seq: readBoard(ctx, { scope }).head_seq };
+    const head_seq = readBoard(ctx, { scope }).head_seq;
+    if (isAcceptanceMessage(kind, text)) {
+      triggerAutoLearning(ctx, { scope, trigger_source: 'acceptance', context_note: text.trim().slice(0, 500) });
+    }
+    return { scope, board: target, head_seq };
   }
   const project = resolveProject(ctx.config, scope);
   ensureRuntimeLayout(ctx.config, project.id);
@@ -87,6 +93,10 @@ export function postMessage(ctx, {
     `INSERT INTO board_messages (scope, sender, sender_role, kind, text, artifact_id, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).run(scope, String(sender || 'controller'), String(sender_role || 'controller'), String(kind || 'note'), text.trim(), artifactId, createdAt);
+
+  if (isAcceptanceMessage(kind, text)) {
+    triggerAutoLearning(ctx, { scope, trigger_source: 'acceptance', context_note: text.trim().slice(0, 500) });
+  }
 
   return {
     seq: Number(info.lastInsertRowid),
@@ -145,6 +155,18 @@ export async function waitBoard(ctx, { scope, since = 0, timeout_sec = 120, poll
       return {
         status: 'events',
         ...batch,
+      };
+    }
+
+    const pendingReviews = getPendingLearningPayload(ctx, scope, { onlyUnnotified: true, markNotified: true });
+    if (pendingReviews) {
+      return {
+        status: 'learning_review_ready',
+        scope,
+        since: safeSince,
+        head_seq: batch.head_seq,
+        messages: [],
+        pending_learning_reviews: pendingReviews,
       };
     }
 

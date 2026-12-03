@@ -34,7 +34,7 @@ test('workspace snapshot joins signed progress, follow-ups, artifacts and review
   const board = [
     '[2026-01-02 08:00] `@all`（Controller / Commander）：开始执行。',
     '2026-01-02T08:00:01Z · controller', '已通过 sample 派发工位“writer” (wrk_first)。',
-    '2026-01-02T08:01:01Z · Owner', '@writer 请核对示例稿的标题',
+    '2026-01-02T08:01:01Z · Owner', '@writer 现在做到哪一步了',
     '2026-01-02T08:01:02Z · controller', '已通过 sample 派发工位“writer” (wrk_followup)。',
     '2026-01-02T08:01:03Z · @writer', '正在核对第 2 项。',
     '2026-01-02T08:02:00Z · writer（Codex）', '签收《分工》。',
@@ -55,7 +55,7 @@ test('workspace snapshot joins signed progress, follow-ups, artifacts and review
   writeFileSync(path.join(dir, 'deliveries', 'detail.md'), '# 图注原件\n');
   writeFileSync(path.join(dir, '..', 'outside.md'), '# 另一张任务\n');
   const { scope } = readHandoff(ctx, { keyword: 'example' });
-  const questionHash = createHash('sha256').update('请核对示例稿的标题').digest('hex');
+  const questionHash = createHash('sha256').update('现在做到哪一步了').digest('hex');
   ctx.db.prepare('INSERT INTO board_delivery VALUES(?,?,?,?,?)').run(scope, 'writer', questionHash, 'submitted', 'wrk_followup');
   const { server, url } = await createUiServer(ctx, { port: 0, readOnly: true });
   try {

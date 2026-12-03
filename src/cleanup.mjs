@@ -2,7 +2,8 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSy
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { postMessage } from './board.mjs';
-import { BATCH_RE, ensureRuntimeLayout, isPathInside, resolveProject, validateScope } from './config.mjs';
+import { BATCH_RE, ensureRuntimeLayout, isPathInside } from './config.mjs';
+import { resolveScopeTarget } from './workspace.mjs';
 
 function cleanRootsForProject(config, projectId) {
   return [
@@ -32,8 +33,7 @@ function moveCrossDeviceSafe(src, dest) {
 
 export function scanCleanup(ctx, { scope, older_than_hours = 0 }) {
   const en = ctx.config.lang === 'en';
-  validateScope(scope);
-  const project = resolveProject(ctx.config, scope);
+  const { project } = resolveScopeTarget(ctx.config, scope);
   const activeLogs = getActiveLogPaths(ctx, project.id);
   const cutoffMs = Date.now() - Math.max(0, Number(older_than_hours) || 0) * 3600 * 1000;
   const roots = cleanRootsForProject(ctx.config, project.id);
@@ -72,7 +72,6 @@ export function scanCleanup(ctx, { scope, older_than_hours = 0 }) {
 }
 
 export function stageCleanup(ctx, { scope, batch_name, paths, reason }) {
-  validateScope(scope);
   const en = ctx.config.lang === 'en';
   if (typeof batch_name !== 'string' || !BATCH_RE.test(batch_name)) {
     throw new Error(en ? 'Invalid cleanup batch name.' : '清理批次名称无效。');
@@ -84,7 +83,7 @@ export function stageCleanup(ctx, { scope, batch_name, paths, reason }) {
     throw new Error(en ? 'A cleanup reason is required.' : '请填写清理原因。');
   }
 
-  const project = resolveProject(ctx.config, scope);
+  const { project } = resolveScopeTarget(ctx.config, scope, { requireAuthorized: true });
   ensureRuntimeLayout(ctx.config, project.id);
   const allowedRoots = cleanRootsForProject(ctx.config, project.id);
   const activeLogs = getActiveLogPaths(ctx, project.id);

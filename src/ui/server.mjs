@@ -5,13 +5,14 @@ import http from 'node:http';
 import path from 'node:path';
 import { postMessage } from '../board.mjs';
 import { scanCleanup } from '../cleanup.mjs';
-import { isPathInside, resolveProject } from '../config.mjs';
+import { isPathInside, resolveProject, workspaceRoots } from '../config.mjs';
 import { stopWorker } from '../runner.mjs';
 import { claimController, readHandoff } from '../handoff.mjs';
 import { discoverWorkspace } from '../workspace.mjs';
 import { launchWatcher, watchHealth } from '../watch-service.mjs';
 import { readActivity } from '../task-activity.mjs';
 import { panelSnapshot, readCollaboration } from './collaboration-data.mjs';
+import { collectLearningOverview, handleLearningWrite, LEARNING_WRITE_ROUTES, learningBadge } from './learning-api.mjs';
 import {
   blockedName, fail, files, fileText, invalidateProgress, projectProgress, securePath, streamFile,
   toggleCheckbox, updateSections, workerProgress, writeDocument, TEXT_LIMIT,
@@ -31,6 +32,7 @@ const STATIC = {
   '/relationship-graph.js': ['relationship-graph.js', 'text/javascript'],
   '/collaboration.css': ['collaboration.css', 'text/css'],
   '/dialogue-view.js': ['dialogue-view.js', 'text/javascript'],
+  '/learning-view.js': ['learning-view.js', 'text/javascript'],
   '/task-overview.css': ['task-overview.css', 'text/css'],
 };
 const FILE_MUTATIONS = {
@@ -144,9 +146,11 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
   const taskInfo=scope=>{
     const item=readHandoff(ctx,{keyword:scope});
     if(!item?.directory || item.scope!==scope)fail(404,'Unknown task.');
-    const boardFile=Object.keys(item.files).find(name=>/^(board|留言板)\.md$/i.test(name));
+    const boardFile = item.board_file && Object.hasOwn(item.files, item.board_file)
+      ? item.board_file
+      : Object.keys(item.files).find(name=>/^(board|留言板)\.md$/i.test(name));
     if(boardFile){
-      const board=securePath([ctx.config.workspaceRoot],item.files[boardFile]);
+      const board=securePath(workspaceRoots(ctx.config),item.files[boardFile]);
       item.board=fileText(board,TEXT_LIMIT,'tail');
       item.board_partial=lstatSync(board).size>TEXT_LIMIT;
     }
@@ -179,12 +183,18 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
       const mutate = Object.hasOwn(FILE_MUTATIONS, pathname) ? FILE_MUTATIONS[pathname] : null;
       const watchStart=ctx.config.workspaceView && pathname==='/api/watcher/start';
       const designate = ctx.config.workspaceView && pathname === '/api/controller/member';
-      const writeRoute = designate || mutate || watchStart || pathname === '/api/board/post' || worker?.[2] === 'stop';
+      const learningWrite = LEARNING_WRITE_ROUTES.has(pathname);
+      const writeRoute = learningWrite || designate || mutate || watchStart || pathname === '/api/board/post' || worker?.[2] === 'stop';
       if (req.method === 'POST' && writeRoute) {
         if (readOnly) fail(405, 'Method Not Allowed in read-only mode.');
         if (req.headers['x-goalos-token'] !== csrfToken) fail(403, 'Invalid GoalOS token.');
         const bodyLimit = mutate === writeDocument ? 6 * TEXT_LIMIT + 32 * 1024 : undefined;
         const body = await payload(req, bodyLimit);
+        if (learningWrite) {
+          const out = handleLearningWrite(ctx, pathname, body);
+          snapshots.push();
+          return json(res, out);
+        }
         if (designate) {
           if (typeof body.member_worker_id !== 'string' || !body.member_worker_id) fail(400,'Select a task member.');
           const result = claimController(ctx,{scope:body.scope,member_worker_id:body.member_worker_id});
@@ -219,6 +229,7 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
         return res.end(source);
       }
       if (pathname === '/api/snapshot') return json(res, collect());
+      if (pathname === '/api/learning/overview') return json(res, collectLearningOverview(ctx, { scope: searchParams.get('scope'), readOnly }));
       if(ctx.config.workspaceView && pathname==='/api/watcher')return json(res,{...watchHealth(ctx),readOnly});
       if (ctx.config.workspaceView && pathname === '/api/workspace/events') {
         const scope = searchParams.get('scope');
@@ -232,8 +243,12 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
           const item = task ? taskInfo(task.scope) : null;
           if (item) item.collaboration = readCollaboration(ctx, item);
           const text = document && item?.files && Object.hasOwn(item.files, document)
-            ? fileText(securePath([item.directory], item.files[document])) : null;
-          return { projects, item: panelSnapshot(item, searchParams.get('view')), text, lang: ctx.config.lang,readOnly };
+            ? fileText(securePath([item.directory, ...workspaceRoots(ctx.config)], item.files[document])) : null;
+          return {
+            projects, item: panelSnapshot(item, searchParams.get('view')), text, lang: ctx.config.lang, readOnly,
+            learning: learningBadge(ctx, task?.scope), needsInit: Boolean(ctx.config.needsInit),
+            configPath: ctx.config.configPath, workspaceRoot: ctx.config.workspaceRoot,
+          };
         };
         let observer, timer, directory;
         const stream = snapshotStream(collectDisk, 20000);

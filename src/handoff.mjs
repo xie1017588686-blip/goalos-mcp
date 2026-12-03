@@ -1,10 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { getLearningStatus, triggerAutoLearning } from './auto-learn.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 import { fileText, securePath } from './ui/fs-api.mjs';
 import { postMessage } from './board.mjs';
-import { ensureRuntimeLayout, resolveProject, validateScope } from './config.mjs';
+import { ensureRuntimeLayout, resolveProject, validateScope, workspaceRoots } from './config.mjs';
+import { selectInjectedLearnings } from './learning.mjs';
+import { resolveRoleSkills } from './skills.mjs';
+import { uninitializedGuidance } from './workspace-init.mjs';
 
 function projectRuleStatus(project) {
   const describe = filePath => (filePath ? { path: filePath, exists: existsSync(filePath) } : null);
@@ -19,16 +23,21 @@ function projectRuleStatus(project) {
 }
 
 export function readHandoff(ctx, { scope, keyword, document } = {}) {
+  if (ctx.config.needsInit && (!scope || !ctx.config.projects[scope.split('/')[0]])) {
+    return uninitializedGuidance(ctx.config);
+  }
   if (keyword || diskScope(scope) || (scope && !ctx.config.projects[scope.split('/')[0]])) {
     const item = findWorkspaceItem(ctx.config, keyword ?? scope);
     if (item.scope) {
-      if(ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gh_transport_messages'").get()){
-        item.github_messages=ctx.db.prepare("SELECT message_id,task_id,state,received_at,source_commit FROM gh_transport_messages WHERE scope=? ORDER BY rowid DESC LIMIT 50").all(item.scope);
+      if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gh_transport_messages'").get()) {
+        item.github_messages = ctx.db.prepare(
+          'SELECT message_id,task_id,state,received_at,source_commit FROM gh_transport_messages WHERE scope=? ORDER BY rowid DESC LIMIT 50'
+        ).all(item.scope);
       }
       if (document) {
         if (!Object.hasOwn(item.files, document)) throw new Error('Unknown task document.');
         return { scope: item.scope, file: item.files[document],
-          text: fileText(securePath([ctx.config.workspaceRoot], item.files[document])) };
+          text: fileText(securePath(workspaceRoots(ctx.config), item.files[document])) };
       }
       item.workers = ctx.db.prepare('SELECT worker_id, name, status, error_message, exit_code, prompt_preview, session_id, started_at, ended_at FROM workers WHERE scope = ? ORDER BY started_at DESC, rowid DESC').all(item.scope);
       if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='board_delivery'").get()) {
@@ -40,6 +49,14 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
       item.controller = ctx.db.prepare('SELECT controller_id, engine, claimed_at FROM controllers WHERE scope=?').get(item.scope) ?? null;
       const selected = item.workers.find(worker => worker.worker_id === item.controller?.controller_id);
       if (selected) item.controller.seat = selected.name;
+      item.learnings = selectInjectedLearnings(ctx, { scope: item.scope, role: 'all', limit: 12 });
+      item.learning_state = getLearningStatus(ctx, item.scope);
+      item.skills_loaded = resolveRoleSkills(ctx.config, {
+        role: 'controller',
+        projectName: item.project,
+        projectId: item.project_id,
+        projectDir: item.project_dir,
+      }).sources;
     }
     if (keyword || item.scope || item.project || item.matches?.length) return item;
   }
@@ -157,6 +174,7 @@ export function parkHandoff(ctx, { scope, reason, controller_id = 'controller' }
   if (diskScope(scope)) {
     const label = ctx.config.lang === 'en' ? 'Handoff' : '交班';
     const receipt = postMessage(ctx, { scope, sender: controller_id, text: label + ' · ' + cleanReason });
+    triggerAutoLearning(ctx, { scope, trigger_source: 'park', context_note: cleanReason });
     return { status: 'parked', ...receipt };
   }
   const project = resolveProject(ctx.config, scope);
@@ -186,6 +204,8 @@ export function parkHandoff(ctx, { scope, reason, controller_id = 'controller' }
   ctx.db.prepare(
     'INSERT OR IGNORE INTO park_notes (id, scope, controller_id, reason, created_at) VALUES (?, ?, ?, ?, ?)'
   ).run(id, scope, payload.controller_id, cleanReason, createdAt);
+
+  triggerAutoLearning(ctx, { scope, trigger_source: 'park', context_note: cleanReason });
 
   return {
     status: 'parked',

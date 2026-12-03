@@ -2,6 +2,7 @@
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { reviewLearningCandidate, triggerAutoLearning } from '../src/auto-learn.mjs';
 import { postMessage, readBoard, waitBoard } from '../src/board.mjs';
 import { scanCleanup } from '../src/cleanup.mjs';
 import { resolveConfigPath } from '../src/config.mjs';
@@ -12,6 +13,7 @@ import { queryLearning } from '../src/learning.mjs';
 import { runMcpServer } from '../src/mcp.mjs';
 import { getWorkerStatus } from '../src/runner.mjs';
 import { createUiServer } from '../src/ui.mjs';
+import { createTaskScaffold, initWorkspace } from '../src/workspace-init.mjs';
 
 function parseFlags(argv) {
   let configPath;
@@ -48,12 +50,16 @@ function parseJsonArg(value) {
 }
 
 function printHelp() {
-  console.log(`goalos-mcp v0.4.0
+  console.log(`goalos-mcp v0.5.0
 
 Usage:
   goalos-mcp [--config <path>] [--controller]               Start MCP stdio server
   goalos-mcp --ui [--read-only] [--port <n>]               Start local workbench (127.0.0.1)
   goalos-mcp --controller --ui [--port <n>]               Start controller MCP and its workbench together
+  goalos-mcp init [--dir <path> | --bind <path>] [--lang zh|en] [--task-dir <rel>] [--dry-run] [--force]
+                                                           Initialize default workspace or bind existing directory
+  goalos-mcp new-task <project> <task> [--goal <text>] [--authorize]
+                                                           Scaffold a new task folder following config.layout
   goalos-mcp init-config [--out <path>]                    Write example config.json
   goalos-mcp handoff <json|scope>                          Read handoff status
   goalos-mcp watch-board                                   Follow authorized Markdown board routes
@@ -64,7 +70,32 @@ Usage:
   goalos-mcp board-wait '{"scope":"...","since":0}'        Wait for board events
   goalos-mcp worker-status <json|scope>                    Inspect workers
   goalos-mcp learning-query ['{"project":"..."}']          Query lessons learned
+  goalos-mcp learning-run <scope> [--note <text>] [--force] Run read-only learning extraction
+  goalos-mcp learning-review '{"candidate_id":"...","action":"approve","target_scope":"project"}'
+                                                           Approve or reject a pending learning candidate
   goalos-mcp cleanup-scan <json|scope>                     Scan cleanup candidates`);
+}
+
+function readSubFlags(args) {
+  const opts = { rest: [], taskDirs: [] };
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i];
+    if (token === '--dir') opts.dir = args[++i];
+    else if (token === '--bind') opts.bind = args[++i];
+    else if (token === '--lang') opts.lang = args[++i];
+    else if (token === '--task-dir') opts.taskDirs.push(args[++i]);
+    else if (token === '--project') opts.project = args[++i];
+    else if (token === '--task') opts.task = args[++i];
+    else if (token === '--goal') opts.goal = args[++i];
+    else if (token === '--note') opts.note = args[++i];
+    else if (token === '--out') opts.out = args[++i];
+    else if (token === '--dry-run') opts.dryRun = true;
+    else if (token === '--force') opts.force = true;
+    else if (token === '--authorize') opts.authorize = true;
+    else if (token === '--no-grant') opts.noGrant = true;
+    else opts.rest.push(token);
+  }
+  return opts;
 }
 
 async function main() {
@@ -73,6 +104,26 @@ async function main() {
 
   if (command === 'help') {
     printHelp();
+    return;
+  }
+
+  if (command === 'init') {
+    const opts = readSubFlags(positional.slice(1));
+    const mode = opts.bind ? 'bind' : 'scaffold';
+    const workspaceRoot = opts.bind || opts.dir || opts.rest[0];
+    const result = initWorkspace({
+      configPath: opts.out || configPath,
+      workspaceRoot,
+      lang: opts.lang === 'en' ? 'en' : 'zh',
+      mode,
+      projectName: opts.project,
+      taskName: opts.task,
+      taskDirs: opts.taskDirs.length ? opts.taskDirs : undefined,
+      autoGrantStarter: !opts.noGrant,
+      dryRun: Boolean(opts.dryRun),
+      force: Boolean(opts.force),
+    });
+    console.log(JSON.stringify(result, null, 2));
     return;
   }
 
@@ -161,8 +212,40 @@ async function main() {
       case 'worker-status':
         result = getWorkerStatus(ctx, asObj(rawArg));
         break;
+      case 'new-task': {
+        const opts = readSubFlags(positional.slice(1));
+        const [project, task] = opts.rest;
+        result = createTaskScaffold(ctx.config, {
+          project: opts.project || project,
+          task: opts.task || task,
+          goal: opts.goal || '',
+          authorize: Boolean(opts.authorize),
+        });
+        break;
+      }
       case 'learning-query':
         result = queryLearning(ctx, rawArg ? parseJsonArg(rawArg) : {});
+        break;
+      case 'learning-run': {
+        const opts = readSubFlags(positional.slice(1));
+        const scopeArg = opts.rest[0];
+        const started = triggerAutoLearning(ctx, {
+          scope: scopeArg,
+          trigger_source: 'cli_manual',
+          context_note: opts.note || '',
+          force: Boolean(opts.force),
+        });
+        if (started._promise) {
+          const done = await started._promise;
+          const { _promise, ...meta } = started;
+          result = { ...meta, result: done };
+        } else {
+          result = started;
+        }
+        break;
+      }
+      case 'learning-review':
+        result = reviewLearningCandidate(ctx, parseJsonArg(rawArg));
         break;
       case 'cleanup-scan':
         result = scanCleanup(ctx, asObj(rawArg));

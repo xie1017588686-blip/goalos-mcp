@@ -1,9 +1,10 @@
 import { boardMentions } from './seat-routes.mjs';
 import { lstatSync, watch } from 'node:fs';
 import path from 'node:path';
+import { triggerAutoLearning } from './auto-learn.mjs';
 import { discoverWorkspace } from './workspace.mjs';
 import { fileText, securePath } from './ui/fs-api.mjs';
-import { refreshBoardConfig } from './config.mjs';
+import { DEFAULT_LAYOUT, preferredLayoutFile, refreshBoardConfig, workspaceRoots } from './config.mjs';
 import { taskRoutes } from './seat-routes.mjs';
 import { dispatchWorker } from './runner.mjs';
 
@@ -11,12 +12,15 @@ import { dispatchWorker } from './runner.mjs';
 export function startBoardWatch(ctx, report = console.log, heartbeat = () => {}, ownsLease = () => true) {
   const { config, db } = ctx;
   const observers = new Map();
+  const lastActivity = new Map();
   let grants, tasks = [], states = new Map();
+  const boardNames = () => new Set((config.layout?.files?.board ?? DEFAULT_LAYOUT.files.board).map(n => n.toLowerCase()));
   function currentRoutes() {
     refreshBoardConfig(config);
     if (grants !== config.boardRoutes) {
+      const roots = workspaceRoots(config);
       const found = discoverWorkspace(config).flatMap(p => p.tasks);
-      const directories = new Set(config.boardRoutes.map(r => securePath([config.workspaceRoot], path.resolve(config.workspaceRoot, r.taskDirectory))));
+      const directories = new Set(config.boardRoutes.map(r => securePath(roots, path.resolve(config.workspaceRoot, r.taskDirectory))));
       const next = [];
       for (const dir of directories) {
         const task = found.find(t => t.dir === dir);
@@ -24,12 +28,13 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
         next.push(task);
       }
       for (const [dir, observer] of observers) {
-        if (!directories.has(dir)) { observer.close(); observers.delete(dir); }
+        if (!directories.has(dir)) { observer.close(); observers.delete(dir); lastActivity.delete(dir); }
       }
       for (const { dir } of next) {
         if (observers.has(dir)) continue;
         const observer = watch(dir, (_event, name) => {
-          if (!name || ['留言板.md', 'board.md'].includes(String(name))) poll();
+          lastActivity.set(dir, Date.now());
+          if (!name || boardNames().has(String(name).toLowerCase())) poll();
         });
         observer.on('error', error => report({error:error.message}));
         observers.set(dir, observer);
@@ -38,13 +43,14 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
       grants = config.boardRoutes;
     }
     const active = new Map();
+    const defaultBoard = preferredLayoutFile(config, 'board');
     for (const task of tasks) {
       for (const route of taskRoutes(ctx, task.scope, task.dir)) {
         if (!route.seat && !route.engine) continue;
         if (!config.engines[route.engine] || typeof route.seat !== 'string' || !/^[\p{L}\p{N}_-]+$/u.test(route.seat))
           throw new Error('Invalid board route, engine or seat.');
         const key = JSON.stringify([task.scope, route.seat, route.engine]);
-        active.set(key, states.get(key) ?? { ...route, ...task, board: path.join(task.dir, config.lang === 'en' ? 'board.md' : '留言板.md') });
+        active.set(key, states.get(key) ?? { ...route, ...task, board: path.join(task.dir, defaultBoard) });
       }
     }
     states = active;
@@ -57,7 +63,7 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
     const stat=lstatSync(board,{bigint:true,throwIfNoEntry:false});
     const revision=stat ? [stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':') : 'absent';
     if(route.revision===revision && !route.pending)return;
-    const body = stat ? fileText(securePath([config.workspaceRoot], board)) : '';
+    const body = stat ? fileText(securePath(workspaceRoots(config), board)) : '';
     const messages = boardMentions(body, seat);
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -90,6 +96,20 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
     route.pending=!!db.prepare("SELECT 1 FROM board_delivery WHERE scope=? AND seat=? AND state='pending' LIMIT 1").get(scope,seat);
     route.revision=revision;
   }
+  function checkIdleLearning() {
+    if (!config.autoLearn?.enabled || !config.autoLearn?.idleObserver) return;
+    const idleMs = Math.max(1, config.autoLearn.idleMinutes ?? 10) * 60_000;
+    const now = Date.now();
+    for (const task of tasks) {
+      const touched = lastActivity.get(task.dir);
+      if (!touched || now - touched < idleMs) continue;
+      const busy = db.prepare("SELECT 1 FROM workers WHERE scope = ? AND status IN ('running', 'queued') LIMIT 1").get(task.scope);
+      if (busy) continue;
+      lastActivity.delete(task.dir);
+      const res = triggerAutoLearning(ctx, { scope: task.scope, trigger_source: 'idle_observer' });
+      if (res.status === 'started') report({ scope: task.scope, state: 'learning_started', run_id: res.run_id });
+    }
+  }
   const poll = () => {
     if (!ownsLease()) return;
     let failure = '';
@@ -97,6 +117,7 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
       for (const route of currentRoutes()) {
         try { scan(route); } catch (error) { failure = error.message; report({ scope: route.scope, error: failure }); }
       }
+      checkIdleLearning();
     } catch (error) { failure = error.message; report({ error: failure }); }
     heartbeat(failure);
   };

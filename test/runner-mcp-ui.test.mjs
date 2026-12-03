@@ -16,7 +16,7 @@ import { createFixture, lesson, scope } from './fixtures.mjs';
 
 const cliPath = fileURLToPath(new URL('../bin/goalos-mcp.mjs', import.meta.url));
 const readTools = ['handoff', 'workbench_url', 'board_read', 'board_wait', 'worker_status', 'learning_query', 'cleanup_scan'];
-const writeTools = ['claim_controller', 'park', 'board_post', 'record_progress', 'dispatch_worker', 'learning_record', 'cleanup_stage'];
+const writeTools = ['claim_controller', 'park', 'board_post', 'record_progress', 'dispatch_worker', 'learning_record', 'learning_trigger', 'learning_review', 'workspace_init', 'cleanup_stage'];
 
 function nodeEngine(script, ...args) {
   return { command: process.execPath, argsPrefix: [script, ...args] };
@@ -348,7 +348,7 @@ test('MCP stdio defaults to six read-only tools and refuses controller writes', 
   assert.deepEqual(state.active_workers, []);
 });
 
-test('MCP stdio controller mode exposes twelve tools and executes board and learning calls', t => {
+test('MCP stdio controller mode exposes controller tools and executes board and learning calls', t => {
   const fixture = createFixture(t);
   const [list, claim, post, board, record, query] = runStdio(fixture, ['--controller'], [
     { method: 'tools/list' },

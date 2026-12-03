@@ -4,8 +4,10 @@ import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { postMessage } from './board.mjs';
-import { assertAllowedCwd, ensureRuntimeLayout, resolveProject, validateScope } from './config.mjs';
+import { assertAllowedCwd, ensureRuntimeLayout, preferredLayoutFile, resolveProject, validateScope } from './config.mjs';
+import { selectInjectedLearnings } from './learning.mjs';
 import { primeSeat } from './seat-routes.mjs';
+import { resolveRoleSkills } from './skills.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 
 const stopProcesses = new WeakMap();
@@ -54,16 +56,40 @@ async function terminateChild(child, wrapped) {
   }
 }
 
-function buildWorkerPrompt(project, role, taskPrompt, allowedCwd, en) {
+function formatInjectedLessons(lessons, en) {
+  const scopeLabel = item => {
+    const level = item.scope_level || (item.project === 'common' ? 'common' : 'project');
+    if (en) return level === 'common' ? 'Common' : level === 'task' ? 'This task' : 'Project';
+    return level === 'common' ? '通用' : level === 'task' ? '本任务' : '本项目';
+  };
+  return lessons.map(item => en
+    ? `- [${scopeLabel(item)}] ${item.pattern}: Do: ${item.good_example} | Avoid: ${item.bad_example} | Check: ${item.check_how}`
+    : `- 【${scopeLabel(item)}】${item.pattern}：建议：${item.good_example}｜避免：${item.bad_example}｜自检：${item.check_how}`
+  ).join('\n');
+}
+
+function buildWorkerPrompt(ctx, project, role, taskPrompt, allowedCwd, en, { scope, task } = {}) {
   const sections = en ? [
     '[GoalOS Isolated Worker Assignment]',
-    `Project: ${project.id} | Role: ${role} | Allowed Working Directory: ${allowedCwd}`,
+    `Project: ${task?.project ?? project.id} | Role: ${role} | Allowed Working Directory: ${allowedCwd}`,
     `Work only inside "${allowedCwd}". Leave unrelated projects and credentials untouched, and do not dispatch other workers.`,
   ] : [
     '【GoalOS 隔离工位任务书】',
-    `项目：${project.id} ｜ 角色：${({ executor: '执行', verifier: '核验' })[role] ?? role} ｜ 允许工作的目录：${allowedCwd}`,
+    `项目：${task?.project ?? project.id} ｜ 角色：${({ executor: '执行', verifier: '核验' })[role] ?? role} ｜ 允许工作的目录：${allowedCwd}`,
     `请仅在“${allowedCwd}”内工作。请勿修改无关项目或凭据，也不要派发其他工位。`,
   ];
+
+  const skillBundle = resolveRoleSkills(ctx.config, {
+    role,
+    projectName: task?.project ?? project.id,
+    projectId: project.id,
+    projectDir: task?.project_dir ?? project.root,
+  });
+  if (skillBundle.text) {
+    sections.push(en
+      ? `--- Role Skill ---\n${skillBundle.text}\n--- End Role Skill ---`
+      : `--- 角色规范 ---\n${skillBundle.text}\n--- 角色规范结束 ---`);
+  }
 
   if (project.workerRules) {
     sections.push(en ? `Project Worker Rules Path: ${project.workerRules}` : `项目工位规则文件：${project.workerRules}`);
@@ -74,6 +100,13 @@ function buildWorkerPrompt(project, role, taskPrompt, allowedCwd, en) {
           : `--- 项目规则 ---\n${content.trim()}\n--- 项目规则结束 ---`);
       }
     }
+  }
+
+  const lessons = scope ? selectInjectedLearnings(ctx, { scope, role }) : [];
+  if (lessons.length > 0) {
+    sections.push(en
+      ? `--- Verified Lessons ---\n${formatInjectedLessons(lessons, true)}\n--- End Verified Lessons ---`
+      : `--- 已确认经验 ---\n${formatInjectedLessons(lessons, false)}\n--- 已确认经验结束 ---`);
   }
 
   sections.push(`--- ${en ? 'Task' : '任务'} ---\n${taskPrompt.trim()}`);
@@ -321,16 +354,18 @@ export function dispatchWorker(ctx, {
   const outputNames=task ? [...prompt.matchAll(/(?:撰写|写一份(?:短稿|初稿)?|交付|提交|生成|补交|write|deliver|submit)\s*[《`]([^》`\r\n]+\.md)[》`]/gi)].map(m=>m[1]) : [];
   const output=new Set(outputNames).size===1 ? ' 《'+outputNames[0]+'》' : '';
   const cleanName = String(name || 'worker').replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 48);
-  if (task) primeSeat(ctx, scope, cleanName, path.join(task.directory, ctx.config.lang === 'en' ? 'board.md' : '留言板.md'));
+  const boardFileName = task?.board_file ?? preferredLayoutFile(ctx.config, 'board');
+  const processFileName = task?.process_file ?? preferredLayoutFile(ctx.config, 'process');
+  if (task) primeSeat(ctx, scope, cleanName, path.join(task.directory, boardFileName));
   const logPath = path.join(ctx.config.runtimeRoot, 'projects', project.id, 'logs', `${workerId}_${cleanName}.log`);
   const en = ctx.config.lang === 'en';
   const recordRule=en
-    ? 'Use the task’s existing numbered assignment. At a meaningful step, record what finished, what remains or what failed, with evidence, in process.md. Read and reply on board.md for handoffs. Respect the task’s write scope.'
-    : '按原单的编号做。步骤完成、遇阻或失败时，在本任务已有的过程.md 署名记下对应步骤、实际结果和依据。派单与回传读写同一个留言板.md。遵守本单写入范围。';
+    ? `Use the task’s existing numbered assignment. At a meaningful step, record what finished, what remains or what failed, with evidence, in ${processFileName}. Read and reply on ${boardFileName} for handoffs. Respect the task’s write scope.`
+    : `按原单的编号做。步骤完成、遇阻或失败时，在本任务已有的${processFileName} 署名记下对应步骤、实际结果和依据。派单与回传读写同一个${boardFileName}。遵守本单写入范围。`;
   const replyRule = !boardReply ? '' : en
-    ? '\nThis is a board message to @'+cleanName+'. Answer it under your own name in the original board.md. A status question asks for a report only.'
-    : '\n这是原留言板发给 @'+cleanName+' 的留言。请在本任务原留言板.md 署本岗位名直接回答来信。询问进度只需回报当前步骤、已做和待做。';
-  const fullPrompt = buildWorkerPrompt(project, role, task ? recordRule+replyRule+'\n\n'+prompt : prompt, targetCwd, en);
+    ? `\nThis is a board message to @${cleanName}. Answer it under your own name in the original ${boardFileName}. A status question asks for a report only.`
+    : `\n这是原留言板发给 @${cleanName} 的留言。请在本任务原${boardFileName} 署本岗位名直接回答来信。询问进度只需回报当前步骤、已做和待做。`;
+  const fullPrompt = buildWorkerPrompt(ctx, project, role, task ? recordRule+replyRule+'\n\n'+prompt : prompt, targetCwd, en, { scope, task });
   const startedAt = new Date().toISOString();
   const lockKey = gpu_lock ? String(gpu_lock) : null;
 

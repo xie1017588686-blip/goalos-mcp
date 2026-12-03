@@ -6,13 +6,22 @@ GoalOS 把本地 Markdown 工作区接到 MCP 和浏览器。工位照常签收�
 
 ## 启动
 
-需要 Node.js 22.5 或更高版本，无外部 npm 依赖。下载或克隆仓库，在仓库根目录运行：
+需要 Node.js 22.5 或更高版本，无外部 npm 依赖。下载或克隆仓库，按需选择以下任一方式初始化 `~/.goalos/config.json`（均支持 `--dry-run` 先预览）：
 
 ```sh
-node --experimental-sqlite bin/goalos-mcp.mjs init-config
+# 方式一：按默认规范一键新建工作区、示例任务并探测本机引擎
+node --experimental-sqlite bin/goalos-mcp.mjs init --dir ./GoalOS-Workspace
+
+# 方式二：绑定你已有的工作文件夹（绝不新建示例目录，可自定义任务子目录名）
+node --experimental-sqlite bin/goalos-mcp.mjs init --bind /path/to/your/workspace --task-dir 文档/任务记录
+
+# 按当前 layout 规则快速新建一个任务目录
+node --experimental-sqlite bin/goalos-mcp.mjs new-task 示例项目 新任务 --authorize
 ```
 
-在用户目录的 `~/.goalos/config.json` 里把 `workspaceRoot` 改为自己的工作区。项目放在工作区第一层。每个项目下的 `docs/tasks/<任务名>/` 或 `文档/任务记录/<任务名>/` 会自动出现在侧栏。运行数据放在外部 `runtimeRoot`。任务原件通常包括任务书、过程、留言板和成果文件。[配置示例](templates/goalos.config.example.json)
+所有目录命名规则（`layout.taskDirs`、`layout.files`、`layout.ignoreDirs`）、跨盘挂载项目（`extraProjects`）、三层 Skill（`skills`）与自动学习策略（`autoLearn`）均在 `~/.goalos/config.json` 里按 JSON 配置，不写死路径。[配置示例](templates/goalos.config.example.json)
+
+看板内置 **「经验」** 标签页，实时展示后台学习运行状态、待确认经验草案、已生效经验库与可视化配置开关（自动闭环学习、后台空闲增量扫盘、学习引擎切换与一键立即复盘）。自动学习默认纯异步运行，抽出草案后立即回传主控并在聊天或看板由人拍板范围（本任务 / 本项目 / 通用）后才正式生效。[主控技能](skills/goalos-controller/SKILL.md) · [执行技能](skills/goalos-executor/SKILL.md) · [核验技能](skills/goalos-verifier/SKILL.md) · [工作台技能](skills/goalos-workbench/SKILL.md)
 
 在 MCP 客户端登记以下命令，把示例路径换成实际检出位置：
 

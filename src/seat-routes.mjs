@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileText, securePath } from './ui/fs-api.mjs';
 import path from 'node:path';
-import { refreshBoardConfig } from './config.mjs';
+import { refreshBoardConfig, workspaceRoots } from './config.mjs';
 
 // A task-only grant permits follow-ups to seats actually dispatched in that task.
 // Explicit seat lists remain restrictive. Mentions in a document never create seats.
@@ -37,7 +37,7 @@ export function primeSeat(ctx, scope, seat, board) {
   db.exec('BEGIN IMMEDIATE');
   try {
     if (db.prepare('INSERT OR IGNORE INTO board_route_init VALUES(?,?)').run(scope,seat).changes && existsSync(board)) {
-      const text = fileText(securePath([ctx.config.workspaceRoot], board));
+      const text = fileText(securePath(workspaceRoots(ctx.config), board));
       const insert = db.prepare("INSERT OR IGNORE INTO board_delivery VALUES(?,?,?,'baseline',NULL)");
       for (const msg of boardMentions(text, seat)) insert.run(scope,seat,msg.hash);
     }

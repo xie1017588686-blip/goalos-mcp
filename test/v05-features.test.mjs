@@ -1,0 +1,394 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { getPendingLearningPayload, reviewLearningCandidate, triggerAutoLearning } from '../src/auto-learn.mjs';
+import { postMessage, recordProgress, waitBoard } from '../src/board.mjs';
+import { scanCleanup, stageCleanup } from '../src/cleanup.mjs';
+import { ensureRuntimeLayout, loadConfig } from '../src/config.mjs';
+import { createContext } from '../src/db.mjs';
+import { readHandoff } from '../src/handoff.mjs';
+import { queryLearning, recordLearning } from '../src/learning.mjs';
+import { dispatchWorker } from '../src/runner.mjs';
+import { resolveRoleSkills } from '../src/skills.mjs';
+import { createUiServer } from '../src/ui.mjs';
+import { createTaskScaffold, initWorkspace } from '../src/workspace-init.mjs';
+import { discoverWorkspace } from '../src/workspace.mjs';
+import { fixturePrefix } from './fixtures.mjs';
+
+const cliPath = fileURLToPath(new URL('../bin/goalos-mcp.mjs', import.meta.url));
+
+function makeTempDir(t) {
+  const dir = mkdtempSync(fileURLToPath(new URL(fixturePrefix, import.meta.url)));
+  const cleanups = [];
+  t.after(async () => {
+    for (const fn of cleanups.reverse()) {
+      try { await fn(); } catch {}
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, defer: fn => cleanups.push(fn) };
+}
+
+test('workspace init supports dry-run, scaffold, custom JSON layout bind, extraProjects, and needs_init guard', t => {
+  const { dir: root, defer } = makeTempDir(t);
+  const wsDir = path.join(root, 'my-ws');
+  const cfgPath = path.join(root, 'cfg', 'config.json');
+
+  // 1. dry-run previews without creating files
+  const preview = initWorkspace({
+    configPath: cfgPath,
+    workspaceRoot: wsDir,
+    lang: 'zh',
+    mode: 'scaffold',
+    detectEngines: false,
+    dryRun: true,
+  });
+  assert.equal(preview.status, 'dry_run');
+  assert.equal(preview.planned_files.length, 4);
+  assert.equal(existsSync(cfgPath), false);
+  assert.equal(existsSync(wsDir), false);
+
+  // 2. scaffold creates default structure, starter task, and authorizes route
+  const created = initWorkspace({
+    configPath: cfgPath,
+    workspaceRoot: wsDir,
+    lang: 'zh',
+    mode: 'scaffold',
+    detectEngines: false,
+  });
+  assert.equal(created.status, 'initialized');
+  assert.equal(created.created_files.length, 4);
+  assert.ok(created.starter_scope);
+  assert.equal(existsSync(cfgPath), true);
+
+  const loaded = loadConfig(cfgPath);
+  assert.equal(loaded.needsInit, false);
+  assert.equal(loaded.autoLearn.enabled, true);
+  assert.equal(loaded.autoLearn.idleObserver, false);
+  assert.equal(loaded.boardRoutes.length, 1);
+
+  // 3. bind mode binds an existing custom layout without creating any starter files
+  const customWs = path.join(root, 'existing-ws');
+  const customTaskDir = path.join(customWs, 'alpha', 'my-tasks', 'sprint-1');
+  mkdirSync(customTaskDir, { recursive: true });
+  writeFileSync(path.join(customTaskDir, 'chat.md'), '# Chat\n');
+  writeFileSync(path.join(customTaskDir, 'log.md'), '# Log\n');
+  const extraRepo = path.join(root, 'external-drive-repo');
+  const extraTaskDir = path.join(extraRepo, 'my-tasks', 'hotfix');
+  mkdirSync(extraTaskDir, { recursive: true });
+  writeFileSync(path.join(extraTaskDir, 'chat.md'), '# External chat\n');
+  writeFileSync(path.join(extraTaskDir, 'log.md'), '# External log\n');
+
+  const bindCfgPath = path.join(root, 'bind-config.json');
+  const bound = initWorkspace({
+    configPath: bindCfgPath,
+    workspaceRoot: customWs,
+    lang: 'en',
+    mode: 'bind',
+    taskDirs: ['my-tasks'],
+    boardFile: 'chat.md',
+    processFile: 'log.md',
+    detectEngines: false,
+  });
+  assert.equal(bound.status, 'initialized');
+  assert.deepEqual(bound.created_files, []);
+  assert.equal(bound.discovered_projects.length, 1);
+  assert.equal(bound.discovered_projects[0].tasks[0].name, 'sprint-1');
+
+  // Add extraProjects via JSON and authorize both tasks
+  const rawBind = JSON.parse(readFileSync(bindCfgPath, 'utf8'));
+  rawBind.extraProjects = { external: extraRepo };
+  rawBind.boardRoutes = [
+    { taskDirectory: 'alpha/my-tasks/sprint-1' },
+    { taskDirectory: extraTaskDir },
+  ];
+  writeFileSync(bindCfgPath, JSON.stringify(rawBind, null, 2));
+
+  const ctx = createContext(bindCfgPath);
+  defer(() => ctx.close());
+  const projects = discoverWorkspace(ctx.config);
+  assert.deepEqual(projects.map(p => p.name).sort(), ['alpha', 'external']);
+
+  const extTask = readHandoff(ctx, { keyword: 'hotfix' });
+  assert.equal(extTask.project, 'external');
+  assert.equal(extTask.board_file, 'chat.md');
+  assert.equal(extTask.process_file, 'log.md');
+  postMessage(ctx, { scope: extTask.scope, text: 'Posted to custom board file' });
+  recordProgress(ctx, { scope: extTask.scope, sender: 'lead', text: 'Logged to custom process file', phase: 'working' });
+  assert.match(readFileSync(path.join(extraTaskDir, 'chat.md'), 'utf8'), /Posted to custom board file/);
+  assert.match(readFileSync(path.join(extraTaskDir, 'log.md'), 'utf8'), /Logged to custom process file/);
+
+  // 4. new-task scaffold follows custom layout
+  const scaffolded = createTaskScaffold(ctx.config, { project: 'alpha', task: 'sprint-2', goal: 'Ship v2', authorize: true });
+  assert.equal(scaffolded.status, 'created');
+  assert.equal(scaffolded.authorized, true);
+  assert.equal(existsSync(path.join(customWs, 'alpha', 'my-tasks', 'sprint-2', 'chat.md')), true);
+  assert.equal(existsSync(path.join(customWs, 'alpha', 'my-tasks', 'sprint-2', 'log.md')), true);
+
+  // 5. needs_init guard returns structured options when config is absent
+  const fakeUninitialized = { ...ctx, config: { ...ctx.config, needsInit: true, projects: {} } };
+  const guided = readHandoff(fakeUninitialized, { keyword: 'anything' });
+  assert.equal(guided.status, 'needs_init');
+  assert.equal(guided.needs_init, true);
+  assert.equal(guided.options.length, 2);
+});
+
+test('three-tier skills and scoped verified learnings inject into workers while isolating tasks and diskScope cleanup works', async t => {
+  const { dir: root, defer } = makeTempDir(t);
+  const wsDir = path.join(root, 'ws');
+  const extSkillDir = path.join(root, 'ext-skills');
+  const cfgPath = path.join(root, 'config.json');
+  const workerScript = path.join(root, 'echo-worker.mjs');
+
+  mkdirSync(path.join(wsDir, 'proj', 'docs', 'tasks', 'task-a'), { recursive: true });
+  mkdirSync(path.join(wsDir, 'proj', 'docs', 'tasks', 'task-b'), { recursive: true });
+  mkdirSync(path.join(wsDir, 'proj', '.goalos', 'skills'), { recursive: true });
+  mkdirSync(path.join(extSkillDir, 'goalos-executor'), { recursive: true });
+
+  writeFileSync(path.join(wsDir, 'proj', 'docs', 'tasks', 'task-a', 'board.md'), '# A\n');
+  writeFileSync(path.join(wsDir, 'proj', 'docs', 'tasks', 'task-b', 'board.md'), '# B\n');
+  writeFileSync(path.join(extSkillDir, 'goalos-executor', 'SKILL.md'), '---\nname: ext\n---\nEXTERNAL_SKILL_MARKER');
+  writeFileSync(path.join(wsDir, 'proj', '.goalos', 'skills', 'executor.md'), 'PROJECT_LOCAL_SKILL_MARKER');
+  writeFileSync(workerScript, "import { readFileSync } from 'node:fs'; console.log(readFileSync(0, 'utf8'));");
+
+  writeFileSync(cfgPath, JSON.stringify({
+    lang: 'en',
+    workspaceRoot: wsDir,
+    runtimeRoot: path.join(root, 'runtime'),
+    skills: { useBuiltin: true, extraPaths: [extSkillDir], byProject: {} },
+    autoLearn: { enabled: false },
+    engines: { echo: { command: process.execPath, argsPrefix: [workerScript], mode: 'generic' } },
+    boardRoutes: [
+      { taskDirectory: 'proj/docs/tasks/task-a' },
+      { taskDirectory: 'proj/docs/tasks/task-b' },
+    ],
+  }));
+
+  const ctx = createContext(cfgPath);
+  defer(() => ctx.close());
+
+  const taskA = readHandoff(ctx, { keyword: 'task-a' });
+  const taskB = readHandoff(ctx, { keyword: 'task-b' });
+
+  // Verify 3-tier skill resolution order
+  const resolved = resolveRoleSkills(ctx.config, {
+    role: 'executor',
+    projectName: taskA.project,
+    projectId: taskA.project_id,
+    projectDir: taskA.project_dir,
+  });
+  assert.deepEqual(resolved.sources.map(s => s.tier), ['builtin', 'external', 'project']);
+  assert.match(resolved.text, /EXTERNAL_SKILL_MARKER/);
+  assert.match(resolved.text, /PROJECT_LOCAL_SKILL_MARKER/);
+
+  // Record 4 lessons: common (verified), project (verified), task-a only (verified), task-b only (verified), plus unverified
+  const baseLesson = {
+    when_it_happens: 'During verification',
+    bad_example: 'Skip reading file',
+    good_example: 'Open file directly',
+    check_how: 'Inspect real output',
+    scope_limit: 'Always',
+    evidence_path: 'board.md',
+  };
+  recordLearning(ctx, { ...baseLesson, scope_level: 'common', role: 'all', pattern: 'COMMON_VERIFIED', verified_status: 'verified' });
+  recordLearning(ctx, { ...baseLesson, scope: taskA.scope, scope_level: 'project', role: 'executor', pattern: 'PROJECT_VERIFIED', verified_status: 'verified' });
+  recordLearning(ctx, { ...baseLesson, scope: taskA.scope, scope_level: 'task', role: 'executor', pattern: 'TASK_A_ONLY', verified_status: 'verified' });
+  recordLearning(ctx, { ...baseLesson, scope: taskB.scope, scope_level: 'task', role: 'executor', pattern: 'TASK_B_PRIVATE', verified_status: 'verified' });
+  recordLearning(ctx, { ...baseLesson, scope: taskA.scope, scope_level: 'project', role: 'executor', pattern: 'STILL_UNVERIFIED', verified_status: 'unverified' });
+
+  // Handoff on task-a exposes verified lessons scoped properly
+  const handoffA = readHandoff(ctx, { scope: taskA.scope });
+  const handoffPatterns = handoffA.learnings.map(l => l.pattern);
+  assert.ok(handoffPatterns.includes('COMMON_VERIFIED'));
+  assert.ok(handoffPatterns.includes('PROJECT_VERIFIED'));
+  assert.ok(handoffPatterns.includes('TASK_A_ONLY'));
+  assert.equal(handoffPatterns.includes('TASK_B_PRIVATE'), false);
+  assert.equal(handoffPatterns.includes('STILL_UNVERIFIED'), false);
+
+  // Dispatch worker on task-a and check prompt log contains skills + scoped verified lessons only
+  const worker = dispatchWorker(ctx, { scope: taskA.scope, name: 'dev', engine: 'echo', prompt: 'Do task A' });
+  for (let i = 0; i < 80 && ctx.activeProcesses.size > 0; i++) await delay(25);
+  const log = readFileSync(worker.log_path, 'utf8');
+  assert.match(log, /--- Role Skill ---/);
+  assert.match(log, /EXTERNAL_SKILL_MARKER/);
+  assert.match(log, /PROJECT_LOCAL_SKILL_MARKER/);
+  assert.match(log, /--- Verified Lessons ---/);
+  assert.match(log, /COMMON_VERIFIED/);
+  assert.match(log, /PROJECT_VERIFIED/);
+  assert.match(log, /TASK_A_ONLY/);
+  assert.doesNotMatch(log, /TASK_B_PRIVATE/);
+  assert.doesNotMatch(log, /STILL_UNVERIFIED/);
+
+  // diskScope cleanup_scan & cleanup_stage work identically to registered projects
+  ensureRuntimeLayout(ctx.config, taskA.project_id);
+  const staleLog = path.join(ctx.config.runtimeRoot, 'projects', taskA.project_id, 'logs', 'stale-old.log');
+  writeFileSync(staleLog, 'old run log');
+  const scanned = scanCleanup(ctx, { scope: taskA.scope });
+  assert.ok(scanned.candidates.some(c => c.path === staleLog));
+  const staged = stageCleanup(ctx, { scope: taskA.scope, batch_name: 'disk-clean-1', paths: [staleLog], reason: 'Old log cleanup' });
+  assert.equal(staged.status, 'staged_to_trash');
+  assert.equal(existsSync(staleLog), false);
+  assert.equal(existsSync(staged.manifest_path), true);
+});
+
+test('async auto-learning loop extracts candidates on acceptance & trigger, wakes waitBoard, injects non-interrupting MCP review prompt, and updates UI toggles', async t => {
+  const { dir: root, defer } = makeTempDir(t);
+  const wsDir = path.join(root, 'ws');
+  const taskDir = path.join(wsDir, 'demo', '文档', '任务记录', '首轮联调');
+  const cfgPath = path.join(root, 'config.json');
+  const mockLearner = path.join(root, 'mock-learner.mjs');
+  const modeFile = path.join(root, 'learner-mode.txt');
+
+  mkdirSync(taskDir, { recursive: true });
+  writeFileSync(path.join(taskDir, '需求说明.md'), '# 首轮联调\n交付前必须打开真实结果核验。\n');
+  writeFileSync(path.join(taskDir, '过程.md'), '# 过程\n初版未核对完整字段即宣称完成。\n');
+  writeFileSync(path.join(taskDir, '留言板.md'), '# 留言板\n');
+  writeFileSync(modeFile, 'candidate');
+
+  writeFileSync(mockLearner, `import { readFileSync } from 'node:fs';
+const prompt = readFileSync(0, 'utf8');
+const mode = readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+if (mode === 'none') {
+  console.log(JSON.stringify({ outcome: 'no_new_lesson', summary: 'All checks passed cleanly.', candidates: [] }));
+} else {
+  console.log(JSON.stringify({
+    outcome: 'candidates',
+    summary: 'Detected premature completion without opening output.',
+    candidates: [{
+      suggested_scope: 'project',
+      role: 'executor',
+      pattern: '交付前打开真实产物核对全部字段',
+      rationale: '防止执行工位自以为做完但漏掉关键字段',
+      when_it_happens: '工位准备在留言板交稿时',
+      bad_example: '只看脚本退出码为 0 就直接交稿',
+      good_example: '打开产物原件逐项对照验收条件后再交稿',
+      check_how: '在交稿留言附上已核对原件路径与实测项',
+      scope_limit: '适用于所有产出文件的任务',
+      evidence_path: '过程.md'
+    }]
+  }));
+}
+`);
+
+  writeFileSync(cfgPath, JSON.stringify({
+    lang: 'zh',
+    workspaceRoot: wsDir,
+    runtimeRoot: path.join(root, 'runtime'),
+    autoLearn: { enabled: true, engine: 'learner', idleObserver: false, idleMinutes: 10 },
+    engines: { learner: { command: process.execPath, argsPrefix: [mockLearner], mode: 'generic' } },
+    boardRoutes: [{ taskDirectory: 'demo/文档/任务记录/首轮联调' }],
+  }));
+
+  const ctx = createContext(cfgPath);
+  defer(() => ctx.close());
+  const task = readHandoff(ctx, { keyword: '首轮联调' });
+
+  // 1. Post acceptance verdict -> automatically launches async background learning!
+  const posted = postMessage(ctx, { scope: task.scope, text: '主控验收｜退回｜产物漏了关键字段，请先核验再交稿' });
+
+  // waitBoard immediately wakes up when the async background learner finishes!
+  const woken = await waitBoard(ctx, { scope: task.scope, since: posted.head_seq, timeout_sec: 5, poll_ms: 50 });
+  assert.equal(woken.status, 'learning_review_ready');
+  assert.equal(woken.pending_learning_reviews.count, 1);
+  assert.match(woken.pending_learning_reviews.instruction, /绝不中断当前任务主线/);
+  const cand = woken.pending_learning_reviews.items[0];
+  assert.equal(cand.pattern, '交付前打开真实产物核对全部字段');
+  assert.equal(cand.suggested_scope, 'project');
+
+  // Verify candidate is NOT silently inserted into verified learnings before human approval!
+  assert.equal(queryLearning(ctx, { scope: task.scope }).count, 0);
+
+  // 2. MCP stdio controller call automatically carries pending_learning_reviews until reviewed
+  const mcpReq = [
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'handoff', arguments: { scope: task.scope } } },
+  ];
+  const cli = spawnSync(process.execPath, [...process.execArgv, cliPath, '--config', cfgPath, '--controller'], {
+    input: mcpReq.map(r => JSON.stringify(r)).join('\n') + '\n',
+    encoding: 'utf8',
+    timeout: 8000,
+    windowsHide: true,
+  });
+  assert.equal(cli.status, 0, cli.stderr);
+  const mcpReply = JSON.parse(JSON.parse(cli.stdout.trim()).result.content[0].text);
+  assert.equal(mcpReply.pending_learning_reviews.count, 1);
+  assert.match(mcpReply.pending_learning_reviews.instruction, /顺便向用户发起一个简洁提问/);
+
+  // 3. Workbench UI Learning API + visual toggles (idleObserver + enabled) + review action
+  const { server, url } = await createUiServer(ctx, { port: 0 });
+  defer(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const html = await (await fetch(url)).text();
+  assert.match(html, /data-view="learning"/);
+  assert.match(html, /id="learning-status"/);
+  const token = html.match(/<meta name="goalos-token" content="([0-9a-f]{64})">/)[1];
+  const asset = await fetch(url + '/learning-view.js');
+  assert.equal(asset.status, 200);
+
+  const overviewBefore = await (await fetch(`${url}/api/learning/overview?scope=${encodeURIComponent(task.scope)}`)).json();
+  assert.equal(overviewBefore.auto_learn.enabled, true);
+  assert.equal(overviewBefore.auto_learn.idleObserver, false);
+  assert.equal(overviewBefore.pending.length, 1);
+
+  // Toggle idleObserver ON via UI API (requires CSRF token)
+  const denied = await fetch(url + '/api/learning/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idleObserver: true }),
+  });
+  assert.equal(denied.status, 403);
+
+  const toggled = await fetch(url + '/api/learning/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goalos-token': token },
+    body: JSON.stringify({ idleObserver: true, idleMinutes: 15 }),
+  });
+  assert.equal(toggled.status, 200);
+  assert.equal((await toggled.json()).auto_learn.idleObserver, true);
+  assert.equal(loadConfig(cfgPath).autoLearn.idleObserver, true);
+  assert.equal(loadConfig(cfgPath).autoLearn.idleMinutes, 15);
+
+  // Approve candidate with user-chosen target_scope='common' via UI review endpoint
+  const approvedRes = await fetch(url + '/api/learning/review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goalos-token': token },
+    body: JSON.stringify({ candidate_id: cand.candidate_id, action: 'approve', target_scope: 'common' }),
+  });
+  assert.equal(approvedRes.status, 200);
+  const approved = await approvedRes.json();
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.decided_scope, 'common');
+  assert.equal(getPendingLearningPayload(ctx, task.scope), null);
+
+  const lessons = queryLearning(ctx, { scope: task.scope, verified_only: true });
+  assert.equal(lessons.count, 1);
+  assert.equal(lessons.items[0].project, 'common');
+
+  // 4. Watermark skips duplicate trigger with no delta; no_new_lesson works cleanly when forced
+  const skipped = triggerAutoLearning(ctx, { scope: task.scope, trigger_source: 'manual' });
+  assert.equal(skipped.status, 'skipped');
+
+  writeFileSync(modeFile, 'none');
+  const forced = triggerAutoLearning(ctx, {
+    scope: task.scope,
+    trigger_source: 'chat_correction',
+    context_note: 'Check if anything new happened',
+    force: true,
+  });
+  assert.equal(forced.status, 'started');
+  const done = await forced._promise;
+  assert.equal(done.status, 'no_new_lesson');
+  assert.equal(done.candidate_count, 0);
+  assert.equal(getPendingLearningPayload(ctx, task.scope), null);
+
+  // Reject path verification
+  writeFileSync(modeFile, 'candidate');
+  const second = triggerAutoLearning(ctx, { scope: task.scope, trigger_source: 'chat_correction', context_note: 'Retry', force: true });
+  await second._promise;
+  const secondCand = getPendingLearningPayload(ctx, task.scope).items[0];
+  const rejected = reviewLearningCandidate(ctx, { candidate_id: secondCand.candidate_id, action: 'reject', note: 'Already covered' });
+  assert.equal(rejected.status, 'rejected');
+  assert.equal(getPendingLearningPayload(ctx, task.scope), null);
+});

@@ -404,3 +404,4 @@ export function workerProgress(config, worker, now) {
   } catch { /* Queued workers may have no log, and cleanup may move finished logs. */ }
   return { elapsed_sec, latest_line };
 }
+
