@@ -6,6 +6,7 @@ import { refreshBoardConfig } from './config.mjs';
 import { claimController, parkHandoff, readHandoff } from './handoff.mjs';
 import { queryLearning, recordLearning } from './learning.mjs';
 import { dispatchWorker, getWorkerStatus } from './runner.mjs';
+import { setTaskLifecycle } from './task-lifecycle.mjs';
 import { createTaskScaffold, initWorkspace } from './workspace-init.mjs';
 
 const READ_ONLY_TOOLS = [
@@ -341,6 +342,23 @@ const CONTROLLER_TOOLS = [
     },
   },
   {
+    name: 'task_state',
+    description: 'Update a task work order lifecycle state (active / review / blocked / done / archived) and optional upstream task dependencies without moving files on disk. Setting done or archived folds the task into History in the workbench sidebar.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string' },
+        state: { type: 'string', enum: ['active', 'review', 'blocked', 'done', 'archived'] },
+        depends_on: { type: 'array', items: { type: 'string' }, description: 'Upstream task names or scopes that this task depends on.' },
+        note: { type: 'string' },
+      },
+      required: ['scope'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    run: (ctx, args) => setTaskLifecycle(ctx, args),
+  },
+  {
     name: 'cleanup_stage',
     description: 'Safely move validated obsolete logs/artifacts/temp files to trashRoot/<batch_name> and write a reversible archive manifest.',
     inputSchema: {
@@ -387,7 +405,7 @@ export async function runMcpServer(ctx, { controllerMode = false, input = proces
       reply.result = {
         protocolVersion: '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'goalos-mcp', version: '0.5.0' },
+        serverInfo: { name: 'goalos-mcp', version: '0.5.1' },
       };
     } else if (method === 'ping') {
       reply.result = {};

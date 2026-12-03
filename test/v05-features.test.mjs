@@ -10,10 +10,11 @@ import { postMessage, recordProgress, waitBoard } from '../src/board.mjs';
 import { scanCleanup, stageCleanup } from '../src/cleanup.mjs';
 import { ensureRuntimeLayout, loadConfig } from '../src/config.mjs';
 import { createContext } from '../src/db.mjs';
-import { readHandoff } from '../src/handoff.mjs';
+import { claimController, readHandoff } from '../src/handoff.mjs';
 import { queryLearning, recordLearning } from '../src/learning.mjs';
 import { dispatchWorker } from '../src/runner.mjs';
 import { resolveRoleSkills } from '../src/skills.mjs';
+import { enrichWorkspaceProjects, parseBriefLifecycle, setTaskLifecycle } from '../src/task-lifecycle.mjs';
 import { createUiServer } from '../src/ui.mjs';
 import { createTaskScaffold, initWorkspace } from '../src/workspace-init.mjs';
 import { discoverWorkspace } from '../src/workspace.mjs';
@@ -391,4 +392,100 @@ if (mode === 'none') {
   const rejected = reviewLearningCandidate(ctx, { candidate_id: secondCand.candidate_id, action: 'reject', note: 'Already covered' });
   assert.equal(rejected.status, 'rejected');
   assert.equal(getPendingLearningPayload(ctx, task.scope), null);
+});
+
+test('task lifecycle separates active work orders from history, resolves dependencies, and exposes UI state API', async t => {
+  const { dir: root, defer } = makeTempDir(t);
+  const wsDir = path.join(root, 'ws');
+  const cfgPath = path.join(root, 'config.json');
+
+  // Active project with 1 upstream active task, 1 downstream dependent task, and 2 historical folders
+  const base = path.join(wsDir, 'alpha', '文档', '任务记录');
+  mkdirSync(path.join(base, '前置建模'), { recursive: true });
+  mkdirSync(path.join(base, '开篇装配'), { recursive: true });
+  mkdirSync(path.join(base, '旧记录-01'), { recursive: true });
+  mkdirSync(path.join(base, '旧记录-02'), { recursive: true });
+  // Quiet project with only historical folder
+  mkdirSync(path.join(wsDir, 'quiet', '文档', '任务记录', '历史归档'), { recursive: true });
+
+  writeFileSync(path.join(base, '前置建模', '需求说明.md'), '# 前置建模\n状态：进行中\n');
+  writeFileSync(path.join(base, '开篇装配', '需求说明.md'), '# 开篇装配\n状态：进行中\n依赖：前置建模, 旧记录-01\n');
+  writeFileSync(path.join(base, '旧记录-01', '需求说明.md'), '# 旧记录-01\n');
+  writeFileSync(path.join(base, '旧记录-02', '需求说明.md'), '# 旧记录-02\n');
+  writeFileSync(path.join(wsDir, 'quiet', '文档', '任务记录', '历史归档', '需求说明.md'), '# 历史\n');
+
+  assert.deepEqual(parseBriefLifecycle('状态：待验收\n依赖：A, B'), { state: 'review', depends_on: ['A', 'B'] });
+
+  writeFileSync(cfgPath, JSON.stringify({
+    lang: 'zh',
+    workspaceRoot: wsDir,
+    runtimeRoot: path.join(root, 'runtime'),
+    autoLearn: { enabled: false },
+    engines: {},
+    boardRoutes: [{ taskDirectory: 'alpha/文档/任务记录/开篇装配' }],
+  }));
+
+  const ctx = createContext(cfgPath);
+  defer(() => ctx.close());
+
+  const initial = enrichWorkspaceProjects(ctx, discoverWorkspace(ctx.config));
+  assert.equal(initial[0].name, 'alpha');
+  assert.equal(initial[0].has_active, true);
+  assert.equal(initial[0].active_count, 2);
+  assert.equal(initial[0].history_count, 2);
+  assert.equal(initial[1].name, 'quiet');
+  assert.equal(initial[1].has_active, false);
+
+  const upstream = initial[0].tasks.find(item => item.name === '前置建模');
+  const downstream = initial[0].tasks.find(item => item.name === '开篇装配');
+  const oldTask = initial[0].tasks.find(item => item.name === '旧记录-01');
+  assert.equal(upstream.active, true);
+  assert.equal(oldTask.active, false);
+  assert.equal(downstream.waiting, true);
+  assert.deepEqual(downstream.waiting_on, ['前置建模']);
+  assert.equal(downstream.dependencies.find(d => d.name === '旧记录-01').satisfied, true);
+  assert.equal(downstream.dependencies.find(d => d.name === '前置建模').satisfied, false);
+
+  // Closing upstream task automatically folds it into history AND unblocks downstream!
+  setTaskLifecycle(ctx, { scope: upstream.scope, state: 'done' });
+  const afterClose = enrichWorkspaceProjects(ctx, discoverWorkspace(ctx.config));
+  const upstreamAfter = afterClose[0].tasks.find(item => item.name === '前置建模');
+  const downstreamAfter = afterClose[0].tasks.find(item => item.name === '开篇装配');
+  assert.equal(upstreamAfter.active, false);
+  assert.equal(upstreamAfter.state, 'done');
+  assert.equal(downstreamAfter.waiting, false);
+  assert.deepEqual(downstreamAfter.waiting_on, []);
+  assert.equal(afterClose[0].active_count, 1);
+  assert.equal(afterClose[0].history_count, 3);
+
+  // Claiming a closed/archived task as controller automatically reactivates it
+  const rawCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  rawCfg.boardRoutes.push({ taskDirectory: 'alpha/文档/任务记录/前置建模' });
+  writeFileSync(cfgPath, JSON.stringify(rawCfg));
+  claimController(ctx, { scope: upstream.scope, engine: 'codex' });
+  const handoffReopened = readHandoff(ctx, { scope: upstream.scope });
+  assert.equal(handoffReopened.lifecycle.active, true);
+  assert.equal(handoffReopened.lifecycle.state, 'active');
+
+  // UI exposes /project-view.js, sidebar search, and CSRF-protected /api/task/state
+  const { server, url } = await createUiServer(ctx, { port: 0 });
+  defer(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const html = await (await fetch(url)).text();
+  assert.match(html, /id="nav-search"/);
+  assert.match(html, /id="project-view"/);
+  assert.match(html, /id="task-state-btn"/);
+  assert.equal((await fetch(url + '/project-view.js')).status, 200);
+  const token = html.match(/<meta name="goalos-token" content="([0-9a-f]{64})">/)[1];
+  assert.equal((await fetch(url + '/api/task/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope: upstream.scope, state: 'done' }),
+  })).status, 403);
+  const updatedRes = await fetch(url + '/api/task/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goalos-token': token },
+    body: JSON.stringify({ scope: upstream.scope, state: 'done' }),
+  });
+  assert.equal(updatedRes.status, 200);
+  assert.equal((await updatedRes.json()).lifecycle.state, 'done');
 });

@@ -50,7 +50,7 @@ function parseJsonArg(value) {
 }
 
 function printHelp() {
-  console.log(`goalos-mcp v0.5.0
+  console.log(`goalos-mcp v0.5.1
 
 Usage:
   goalos-mcp [--config <path>] [--controller]               Start MCP stdio server

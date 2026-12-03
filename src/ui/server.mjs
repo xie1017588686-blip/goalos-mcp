@@ -11,6 +11,7 @@ import { claimController, readHandoff } from '../handoff.mjs';
 import { discoverWorkspace } from '../workspace.mjs';
 import { launchWatcher, watchHealth } from '../watch-service.mjs';
 import { readActivity } from '../task-activity.mjs';
+import { enrichWorkspaceProjects } from '../task-lifecycle.mjs';
 import { panelSnapshot, readCollaboration } from './collaboration-data.mjs';
 import { collectLearningOverview, handleLearningWrite, LEARNING_WRITE_ROUTES, learningBadge } from './learning-api.mjs';
 import {
@@ -33,6 +34,7 @@ const STATIC = {
   '/collaboration.css': ['collaboration.css', 'text/css'],
   '/dialogue-view.js': ['dialogue-view.js', 'text/javascript'],
   '/learning-view.js': ['learning-view.js', 'text/javascript'],
+  '/project-view.js': ['project-view.js', 'text/javascript'],
   '/task-overview.css': ['task-overview.css', 'text/css'],
 };
 const FILE_MUTATIONS = {
@@ -235,10 +237,9 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
         const scope = searchParams.get('scope');
         const document = searchParams.get('document');
         const collectDisk = () => {
-          const projects = discoverWorkspace(ctx.config);
+          const projects = enrichWorkspaceProjects(ctx, discoverWorkspace(ctx.config));
           const tasks = projects.flatMap(p => p.tasks);
-          const task = scope ? tasks.find(t => t.scope === scope) : tasks.find(t => ctx.config.boardRoutes.some(r =>
-            path.resolve(ctx.config.workspaceRoot, r.taskDirectory) === t.dir)) ?? tasks[0];
+          const task = scope ? tasks.find(t => t.scope === scope) : tasks.find(t => t.active) ?? tasks[0];
           setWatchedDirectory(task?.dir);
           const item = task ? taskInfo(task.scope) : null;
           if (item) item.collaboration = readCollaboration(ctx, item);

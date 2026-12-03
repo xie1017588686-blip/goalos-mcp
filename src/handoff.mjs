@@ -8,6 +8,7 @@ import { postMessage } from './board.mjs';
 import { ensureRuntimeLayout, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { selectInjectedLearnings } from './learning.mjs';
 import { resolveRoleSkills } from './skills.mjs';
+import { ensureTaskActiveOnClaim, getTaskLifecycle } from './task-lifecycle.mjs';
 import { uninitializedGuidance } from './workspace-init.mjs';
 
 function projectRuleStatus(project) {
@@ -51,6 +52,7 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
       if (selected) item.controller.seat = selected.name;
       item.learnings = selectInjectedLearnings(ctx, { scope: item.scope, role: 'all', limit: 12 });
       item.learning_state = getLearningStatus(ctx, item.scope);
+      item.lifecycle = getTaskLifecycle(ctx, item.scope);
       item.skills_loaded = resolveRoleSkills(ctx.config, {
         role: 'controller',
         projectName: item.project,
@@ -145,6 +147,7 @@ export function claimController(ctx, { scope, engine, controller_id, member_work
     `INSERT INTO board_messages (scope, sender, sender_role, kind, text, created_at)
      VALUES (?, ?, 'system', 'controller_claim', ?, ?)`
   ).run(scope, nextId, announcement, claimedAt);
+  if (diskScope(scope)) ensureTaskActiveOnClaim(ctx, scope);
 
   const snapshot = readHandoff(ctx, { scope });
   const count = snapshot.active_workers.length;

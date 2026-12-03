@@ -1,6 +1,6 @@
 {
   "name": "goalos-mcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Model-agnostic GoalOS MCP workbench for cross-AI controller handoff, shared board coordination, worker execution, structured learnings, and safe cleanup.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json"

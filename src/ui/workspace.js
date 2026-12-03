@@ -2,18 +2,27 @@ import { collaborationView } from './collaboration-view.js';
 import { activityControls } from './activity.js';
 import { dialogueView } from './dialogue-view.js';
 import { learningView } from './learning-view.js';
+import { effectiveBadgeKey, postTaskState, projectView } from './project-view.js';
 
 const el = id => document.getElementById(id);
 const make = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
 const words = {
-  zh: { filterBoard:'搜索与筛选', projects: '项目', workspace: '工作区', graph: '关系图', docs: '原件', board: '聊天板', timeline: '过程动态',
-    overview: '概览', members: '成员', learning: '经验', back: '返回', live: '实时', reconnecting: '正在重连', openBoard: '打开留言板原件',
-    noTask: '这个项目还没有任务记录。', noFiles: '本任务还没有 Markdown 原件。' },
-  en: { filterBoard:'Search and filters', projects: 'Projects', workspace: 'Workspace', graph: 'Graph', docs: 'Originals', board: 'Chat board', timeline: 'Timeline',
-    overview: 'Overview', members: 'Members', learning: 'Learnings', back: 'Back', live: 'Live', reconnecting: 'Reconnecting', openBoard: 'Open original board',
-    noTask: 'This project has no task records.', noFiles: 'No Markdown documents for this task.' },
+  zh: { filterBoard:'搜索与筛选', projects: '活跃工单', workspace: '工作区', graph: '关系图', docs: '原件', board: '聊天板', timeline: '过程动态',
+    overview: '概览', members: '成员', learning: '经验', project: '项目总览', back: '返回', live: '实时', reconnecting: '正在重连', openBoard: '打开留言板原件',
+    searchNav: '搜索项目或历史工单…', historyToggle: n => `以往工单 (${n})`, otherProjects: n => `其他项目 (${n})`,
+    closeTask: '结单收起', reactivateTask: '重新激活', waitingTag: name => `等 ${name}`,
+    noTask: '这个项目还没有任务记录。', noFiles: '本任务还没有 Markdown 原件。', noSearchHit: '没有匹配的项目或工单。' },
+  en: { filterBoard:'Search and filters', projects: 'Work orders', workspace: 'Workspace', graph: 'Graph', docs: 'Originals', board: 'Chat board', timeline: 'Timeline',
+    overview: 'Overview', members: 'Members', learning: 'Learnings', project: 'Project overview', back: 'Back', live: 'Live', reconnecting: 'Reconnecting', openBoard: 'Open original board',
+    searchNav: 'Search projects & history…', historyToggle: n => `History (${n})`, otherProjects: n => `Other projects (${n})`,
+    closeTask: 'Close to history', reactivateTask: 'Reactivate', waitingTag: name => `Wait ${name}`,
+    noTask: 'This project has no task records.', noFiles: 'No Markdown documents for this task.', noSearchHit: 'No matching projects or tasks.' },
 };
 const expanded = new Set();
+const expandedHistory = new Set();
+let showOtherProjects = false;
+let navQuery = '';
+let seededExpanded = false;
 let stream, state, selectedProject, selectedScope, selectedFile, displayedFile;
 let contextMode = 'overview';
 let primaryView = 'overview';
@@ -34,6 +43,15 @@ const dialogue = dialogueView({ openDocument: file => showPane('docs', file) });
 const learning = learningView(el('learning-view'), {
   openDocument: (file, anchor) => showPane('docs', file, anchor),
   onWorkspaceInitialized: () => open(),
+});
+const projectPanel = projectView(el('project-view'), {
+  openTask(projectName, scope) {
+    selectedProject = projectName;
+    setMenu(false);
+    open(scope);
+    showPane('overview');
+  },
+  onUpdated: () => open(selectedScope, contextMode === 'docs' ? selectedFile : undefined),
 });
 const collaboration = collaborationView(el('collaboration-view'), {
   openDocument: (file, anchor) => showPane('docs', file, anchor),
@@ -130,44 +148,125 @@ function setMenu(opened) {
   el('scrim').hidden = !opened;
 }
 
-function renderNav(projects, item) {
-  const key = JSON.stringify([projects.map(project => [project.name, project.tasks.map(task => task.scope)]),
-    [...expanded], item?.scope, selectedProject]);
-  if (key === navigationKey) return;
-  navigationKey = key;
-  const groups = projects.map(project => {
-    const group = make('div', 'project-group');
-    const control = make('button', 'project-button');
-    control.setAttribute('aria-expanded', String(expanded.has(project.name)));
-    control.append(make('i', 'chevron'), make('i', 'folder'), make('span', 'nav-label', project.name));
-    control.onclick = () => {
+function renderTaskButton(project, task, item, labels) {
+  const link = make('button', 'task-link' + (task.active ? '' : ' is-history') + (task.waiting_on?.length ? ' has-dep' : ''));
+  link.title = task.waiting_on?.length ? `${task.name} (${labels.waitingTag(task.waiting_on.join(', '))})` : task.name;
+  const key = effectiveBadgeKey(task);
+  const dot = make('span', `nav-dot st-${key}`);
+  const copyWrap = make('span', 'nav-task-copy');
+  copyWrap.append(make('span', 'nav-label', task.name));
+  if (task.waiting_on?.length) {
+    copyWrap.append(make('span', 'nav-dep-sub', '↳ ' + labels.waitingTag(task.waiting_on[0])));
+  }
+  link.append(dot, copyWrap);
+  if (task.scope === item?.scope && contextMode !== 'project') link.setAttribute('aria-current', 'page');
+  link.onclick = () => {
+    selectedProject = project.name;
+    setMenu(false);
+    open(task.scope);
+    showPane('overview');
+  };
+  return link;
+}
+
+function renderProjectGroup(project, item, labels, query) {
+  const group = make('div', 'project-group');
+  const activeTasks = project.tasks.filter(t => t.active);
+  const historyTasks = project.tasks.filter(t => !t.active);
+  const isExpanded = Boolean(query) || expanded.has(project.name);
+
+  const control = make('button', 'project-button');
+  control.setAttribute('aria-expanded', String(isExpanded));
+  if (contextMode === 'project' && selectedProject === project.name) control.setAttribute('aria-current', 'page');
+  control.append(make('i', 'chevron'), make('i', 'folder'), make('span', 'nav-label', project.name));
+  if (activeTasks.length > 0) control.append(make('small', 'nav-count', String(activeTasks.length)));
+  control.onclick = () => {
+    if (contextMode === 'project' && selectedProject === project.name) {
       if (expanded.has(project.name)) expanded.delete(project.name);
       else expanded.add(project.name);
-      if (!project.tasks.length) {
-        stream?.close();
-        selectedProject = project.name;
-        selectedScope = selectedFile = undefined;
-        setMenu(false);
-        showPane('overview');
-      } else renderNav(projects, currentItem());
-    };
-    group.append(control);
-    if (expanded.has(project.name)) for (const task of project.tasks) {
-      const link = make('button', 'task-link');
-      link.title = task.name;
-      link.append(make('span', 'nav-label', task.name));
-      if (task.scope === item?.scope) link.setAttribute('aria-current', 'page');
-      link.onclick = () => {
-        selectedProject = project.name;
-        setMenu(false);
-        open(task.scope);
-        showPane('overview');
-      };
-      group.append(link);
+      renderNav(state.projects, currentItem(), labels);
+      return;
     }
-    return group;
-  });
-  el('projects').replaceChildren(...groups);
+    expanded.add(project.name);
+    selectedProject = project.name;
+    setMenu(false);
+    showPane('project');
+  };
+  group.append(control);
+
+  if (isExpanded) {
+    if (query) {
+      const matched = project.tasks.filter(t => t.name.toLowerCase().includes(query) || project.name.toLowerCase().includes(query));
+      for (const task of matched) group.append(renderTaskButton(project, task, item, labels));
+    } else {
+      for (const task of activeTasks) group.append(renderTaskButton(project, task, item, labels));
+      if (historyTasks.length > 0) {
+        const histOpen = expandedHistory.has(project.name) || historyTasks.some(t => t.scope === item?.scope);
+        const toggle = make('button', 'nav-history-toggle');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-expanded', String(histOpen));
+        toggle.append(make('i', 'chevron'), make('span', '', labels.historyToggle(historyTasks.length)));
+        toggle.onclick = () => {
+          if (expandedHistory.has(project.name)) expandedHistory.delete(project.name);
+          else expandedHistory.add(project.name);
+          renderNav(state.projects, currentItem(), labels);
+        };
+        group.append(toggle);
+        if (histOpen) {
+          for (const task of historyTasks) group.append(renderTaskButton(project, task, item, labels));
+        }
+      }
+    }
+  }
+  return group;
+}
+
+function renderNav(projects, item, labels = words[state?.lang ?? 'zh']) {
+  if (!seededExpanded && projects.length) {
+    seededExpanded = true;
+    for (const p of projects) if (p.has_active) expanded.add(p.name);
+  }
+  const q = navQuery.trim().toLowerCase();
+  const key = JSON.stringify([
+    projects.map(p => [p.name, p.active_count, p.history_count, p.tasks.map(t => [t.scope, t.state, t.running_workers, t.waiting_on])]),
+    [...expanded], [...expandedHistory], showOtherProjects, q, item?.scope, selectedProject, contextMode, state?.lang,
+  ]);
+  if (key === navigationKey) return;
+  navigationKey = key;
+
+  if (q) {
+    const matchingProjects = projects.filter(p =>
+      p.name.toLowerCase().includes(q) || p.tasks.some(t => t.name.toLowerCase().includes(q))
+    );
+    if (!matchingProjects.length) {
+      el('projects').replaceChildren(make('p', 'nav-empty', labels.noSearchHit));
+      return;
+    }
+    el('projects').replaceChildren(...matchingProjects.map(p => renderProjectGroup(p, item, labels, q)));
+    return;
+  }
+
+  const activeProjects = projects.filter(p => p.has_active);
+  const otherProjects = projects.filter(p => !p.has_active);
+  const nodes = activeProjects.map(p => renderProjectGroup(p, item, labels, ''));
+
+  if (otherProjects.length > 0) {
+    const otherOpen = showOtherProjects || otherProjects.some(p => p.name === selectedProject);
+    const toggle = make('button', 'nav-other-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', String(otherOpen));
+    toggle.append(make('i', 'chevron'), make('span', '', labels.otherProjects(otherProjects.length)));
+    toggle.onclick = () => {
+      showOtherProjects = !showOtherProjects;
+      renderNav(projects, currentItem(), labels);
+    };
+    nodes.push(toggle);
+    if (otherOpen) {
+      for (const p of otherProjects) nodes.push(renderProjectGroup(p, item, labels, ''));
+    }
+  }
+
+  el('projects').replaceChildren(...nodes);
 }
 
 function portraits(item) {
@@ -232,20 +331,53 @@ function renderLearningBadge(badge, language) {
   else if (pending) pill.textContent = zh ? `待确认 ${pending} 条经验` : `${pending} lessons pending`;
 }
 
+function findTaskMeta(projects, scope) {
+  if (!scope) return null;
+  for (const p of projects ?? []) {
+    const found = p.tasks.find(t => t.scope === scope);
+    if (found) return found;
+  }
+  return null;
+}
+
+function renderTaskStateBtn(projects, item, labels) {
+  const btn = el('task-state-btn');
+  const meta = item && contextMode !== 'project' ? findTaskMeta(projects, item.scope) : null;
+  btn.hidden = !meta || state?.readOnly !== false;
+  if (btn.hidden) return;
+  btn.textContent = meta.active ? labels.closeTask : labels.reactivateTask;
+  btn.dataset.active = String(meta.active);
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await postTaskState({ scope: meta.scope, state: meta.active ? 'done' : 'active' });
+      open(selectedScope, contextMode === 'docs' ? selectedFile : undefined);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
 function render() {
   if (!state) return;
   const language = state.lang ?? 'zh';
   const labels = words[language] ?? words.zh;
   document.documentElement.lang = language === 'en' ? 'en' : 'zh-CN';
   document.querySelectorAll('[data-i]').forEach(element => { element.textContent = labels[element.dataset.i]; });
+  el('nav-search').placeholder = labels.searchNav;
   const projects = state.projects;
   const item = currentItem();
-  el('crumb').textContent = selectedProject ?? labels.workspace;
-  el('title').textContent = item?.task ?? selectedProject ?? labels.workspace;
-  renderDelivery(item, language);
+  const isProjectView = contextMode === 'project';
+  const activeProjectObj = projects.find(p => p.name === selectedProject) ?? projects[0] ?? null;
+  el('crumb').textContent = isProjectView ? labels.project : (selectedProject ?? labels.workspace);
+  el('crumb').classList.toggle('is-link', !isProjectView && Boolean(selectedProject));
+  el('title').textContent = isProjectView ? (activeProjectObj?.name ?? labels.workspace) : (item?.task ?? selectedProject ?? labels.workspace);
+  renderTaskStateBtn(projects, item, labels);
+  renderDelivery(isProjectView ? null : item, language);
   renderLearningBadge(state.learning, language);
-  renderNav(projects, item);
+  renderNav(projects, item, labels);
   el('project-workspace').dataset.view = contextMode;
+  el('workspace-toolbar').hidden = isProjectView;
   for (const tab of el('task-tabs').querySelectorAll('[data-view]')) {
     tab.setAttribute('aria-pressed', String(tab.dataset.view === primaryView));
   }
@@ -257,7 +389,11 @@ function render() {
   el('doc-view').hidden = contextMode !== 'docs';
   el('collaboration-view').hidden = !['timeline', 'graph', 'members'].includes(contextMode);
   el('learning-view').hidden = contextMode !== 'learning';
-  el('composer').hidden = !item;
+  el('project-view').hidden = !isProjectView;
+  el('composer').hidden = !item || isProjectView;
+  if (isProjectView) {
+    projectPanel.render(activeProjectObj, language, state.readOnly !== false);
+  }
   if (contextMode === 'learning') {
     const nextLearningKey = JSON.stringify([selectedScope, state.learning, state.needsInit, state.readOnly, language]);
     if (nextLearningKey !== learningKey) {
@@ -280,7 +416,7 @@ function render() {
   const faces = portraits(item);
   const members = item?.activity?.members ?? [];
   el('members').replaceChildren(...members.slice(0, 4).map(member => make('span', 'portrait face' + (faces.get(member.name) ?? 1))));
-  el('members').hidden = !members.length;
+  el('members').hidden = isProjectView || !members.length;
   const chatCount = item?.collaboration?.panel?.boardCount ?? dialogue.render(item, language, faces);
   el('board-count').textContent = chatCount || '';
   el('actors-count').textContent = item?.collaboration?.actors.filter(person => person.role !== 'owner' && person.role !== 'historical').length || '';
@@ -300,6 +436,8 @@ function render() {
 el('files').onchange = () => showPane('docs', el('files').value);
 el('delivery-status').onclick = () => showPane('overview');
 el('learning-status').onclick = () => showPane('learning');
+el('crumb').onclick = () => { if (selectedProject && contextMode !== 'project') showPane('project'); };
+el('nav-search').oninput = () => { navQuery = el('nav-search').value; if (state) renderNav(state.projects, currentItem()); };
 el('context-back').onclick = () => showPane(primaryView);
 for (const tab of el('task-tabs').querySelectorAll('[data-view]')) tab.onclick = () => showPane(tab.dataset.view);
 el('menu').onclick = () => setMenu(!el('sidebar').classList.contains('open'));
@@ -310,7 +448,7 @@ document.addEventListener('keydown', event => {
   if (contextMode !== primaryView) showPane(primaryView);
 });
 const initial = new URLSearchParams(location.search);
-const views = new Map([['overview', 'overview'], ['board', 'board'], ['graph', 'graph'], ['members', 'members'], ['learning', 'learning'], ['docs', 'docs'], ['live', 'graph']]);
+const views = new Map([['overview', 'overview'], ['board', 'board'], ['graph', 'graph'], ['members', 'members'], ['learning', 'learning'], ['project', 'project'], ['docs', 'docs'], ['live', 'graph']]);
 const requestedView = initial.get('view');
 if (views.has(requestedView)) {
   contextMode = views.get(requestedView);

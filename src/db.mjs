@@ -147,6 +147,14 @@ CREATE TABLE IF NOT EXISTS learning_candidates (
 );
 CREATE INDEX IF NOT EXISTS idx_learning_candidates_status ON learning_candidates(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_learning_candidates_scope ON learning_candidates(scope, status);
+
+CREATE TABLE IF NOT EXISTS task_meta (
+  scope TEXT PRIMARY KEY,
+  state TEXT NOT NULL DEFAULT 'active',
+  depends_on TEXT NOT NULL DEFAULT '[]',
+  note TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
 `;
 
 function migrateLearningsTable(db) {
