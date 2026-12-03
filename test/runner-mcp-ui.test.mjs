@@ -16,7 +16,7 @@ import { createFixture, lesson, scope } from './fixtures.mjs';
 
 const cliPath = fileURLToPath(new URL('../bin/goalos-mcp.mjs', import.meta.url));
 const readTools = ['handoff', 'workbench_url', 'board_read', 'board_wait', 'worker_status', 'learning_query', 'cleanup_scan'];
-const writeTools = ['claim_controller', 'park', 'board_post', 'record_progress', 'dispatch_worker', 'learning_record', 'learning_trigger', 'learning_review', 'workspace_init', 'cleanup_stage'];
+const writeTools = ['claim_controller', 'park', 'board_post', 'record_progress', 'dispatch_worker', 'learning_record', 'learning_trigger', 'learning_review', 'workspace_init', 'task_state', 'cleanup_stage'];
 
 function nodeEngine(script, ...args) {
   return { command: process.execPath, argsPrefix: [script, ...args] };

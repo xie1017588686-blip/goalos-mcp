@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { getLearningStatus, reviewLearningCandidate, triggerAutoLearning } from '../auto-learn.mjs';
 import { refreshBoardConfig, updateConfigFile } from '../config.mjs';
 import { updateLearningEntry } from '../learning.mjs';
+import { setTaskLifecycle } from '../task-lifecycle.mjs';
 import { createTaskScaffold, initWorkspace } from '../workspace-init.mjs';
 import { resolveProjectNameMap, resolveScopeTarget } from '../workspace.mjs';
 import { fail } from './fs-api.mjs';
@@ -12,6 +13,7 @@ export const LEARNING_WRITE_ROUTES = new Set([
   '/api/learning/review',
   '/api/learning/entry',
   '/api/workspace/init',
+  '/api/task/state',
 ]);
 
 export function learningBadge(ctx, scope) {
@@ -144,6 +146,10 @@ export function handleLearningWrite(ctx, pathname, body) {
 
   if (pathname === '/api/learning/entry') {
     return { ok: true, item: updateLearningEntry(ctx, body) };
+  }
+
+  if (pathname === '/api/task/state') {
+    return { ok: true, lifecycle: setTaskLifecycle(ctx, body) };
   }
 
   if (pathname === '/api/workspace/init') {
