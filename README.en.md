@@ -58,7 +58,7 @@ Configured legacy projects also support document editing, galleries, lessons, an
 
 ### Optional Codex chat notifications
 
-Enable `GOALOS_CODEX_QUEUE=1` for the controller MCP, allow the launcher to pass `CODEX_THREAD_ID` and `GOALOS_WORKER_RETURN_PROOF` through the Codex server's `env_vars`, and make the native `codex` executable available. GoalOS generates the worker proof per launch. Claim the task from the originating chat, then dispatch. A worker's structured submission is queued for that chat and can arrive after its current turn finishes. A queue acknowledgment, a controller receipt, and a review decision are recorded separately.
+Enable `GOALOS_CODEX_QUEUE=1` for the controller MCP, allow the launcher to pass `CODEX_THREAD_ID` and `GOALOS_WORKER_RETURN_PROOF` through the Codex server's `env_vars`, and make the native `codex` executable available. GoalOS generates the worker proof per launch. Claim the task from the controller chat before dispatch. Complete the one-time pairing command returned by the interactive MCP in the claiming chat’s own shell. A nested MCP process may inherit an outer chat ID. A verified submission is routed to the task’s current registered controller, including after a takeover, and can arrive after its current turn finishes. A queue acknowledgment, a controller receipt, and a review decision are recorded separately.
 
 ## Optional GitHub transport
 

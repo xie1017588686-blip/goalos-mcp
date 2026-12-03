@@ -5,10 +5,10 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { actOnReturn, postMessage, readBoard, readReturnReceipts, sendBoardReturns } from '../src/board.mjs';
+import { actOnReturn, recordProgress, postMessage, readBoard, readReturnReceipts, sendBoardReturns } from '../src/board.mjs';
 import { claimController, readHandoff } from '../src/handoff.mjs';
 import { dispatchWorker, getWorkerStatus } from '../src/runner.mjs';
-import { codexQueueHost } from '../src/worker-returns.mjs';
+import { attachChat, chatForScope, codexQueueHost } from '../src/worker-returns.mjs';
 import { readActivity } from '../src/task-activity.mjs';
 import { createFixture } from './fixtures.mjs';
 
@@ -74,7 +74,7 @@ const launch = (ctx, scope, extra = {}) => dispatchWorker(ctx, {
 });
 const find = (ctx, scope) => readReturnReceipts(ctx, { scope }).receipts[0];
 
-test('launched worker posts original once and notifies only its dispatch-time host, then a successor receipts and reviews', async t => {
+test('an already queued notice is not replayed when a successor receives and reviews the original', async t => {
   const { fixture, ctx, dir, board, scope, otherScope } = setup(t);
   const notices = [];
   const host = { kind: 'test_host', target: 'original-test-destination', send: async receipt => {
@@ -140,10 +140,11 @@ test('launched worker posts original once and notifies only its dispatch-time ho
   assert.equal(notices.length, 1);
 });
 
-test('with no authorized bridge the original awaits delivery, and process success produces no submission', async t => {
+test('required notifications fail before launch on an unbound host; explicit board-only work still runs', async t => {
   const { ctx, scope } = setup(t);
   claimController(ctx, { scope, engine: 'test', controller_id: 'first' });
-  const wrote = launch(ctx, scope, { notify_origin: true });
+  assert.throws(() => launch(ctx, scope, { notify_origin: true }), /before dispatching/);
+  const wrote = launch(ctx, scope, { notify_origin: false });
   const exited = launch(ctx, scope, { engine: 'exit', name: 'exited' });
   await until(() => !ctx.activeProcesses.size);
   const status = getWorkerStatus(ctx, { scope });
@@ -176,24 +177,26 @@ test('restarts recover a committed Markdown original and never replay uncertain 
   fixture.closeContext();
 
   const fresh = fixture.openContext();
-  fresh.returnHost = { ...host, target: 'different-destination', send: async () => assert.fail('retargeted') };
+  const nextHost = { ...host, target: 'different-destination' };
+  fresh.returnHost = nextHost;
   claimController(fresh, { scope, engine: 'test', controller_id: 'next' });
-  assert.equal((await actOnReturn(fresh, args)).receipts[0].delivery_state, 'retryable');
   fresh.returnHost = host;
+  assert.equal((await actOnReturn(fresh, args)).receipts[0].delivery_state, 'retryable');
+  fresh.returnHost = nextHost;
   await Promise.all([actOnReturn(fresh, args), actOnReturn(fresh, args)]);
   assert.deepEqual(sent, [initial.submission_id, initial.submission_id]);
   assert.equal(find(fresh, scope).delivery_state, 'unknown');
   fixture.closeContext();
 
   const restarted = fixture.openContext();
-  restarted.returnHost = host;
+  restarted.returnHost = nextHost;
   await actOnReturn(restarted, args);
   await sendBoardReturns(restarted, { scope });
   assert.equal(sent.length, 2);
   assert.equal(find(restarted, scope).delivery_state, 'unknown');
 
   // Simulate a crash after the durable board append and before its database confirmation.
-  const noHostJob = launch(restarted, scope);
+  const noHostJob = launch(restarted, scope, {notify_origin:false});
   await until(() => !restarted.activeProcesses.size);
   const [pending] = readReturnReceipts(restarted, { scope, worker_id: noHostJob.worker_id }).receipts;
   restarted.db.prepare("UPDATE worker_returns SET delivery_state='board_write_unknown' WHERE submission_id=?").run(pending.submission_id);
@@ -229,4 +232,63 @@ test('Codex host adapter requires opt-in, uses the public queue arguments and di
     const failing = codexQueueHost(env, async () => { throw Object.assign(new Error('fake failure'), { code }); });
     assert.equal(await failing.send(notice), expected);
   }
+});
+
+
+test('a live worker returns to the successor, while stale claims cannot dispatch, receive, or review', async t => {
+  const {ctx, scope} = setup(t);
+  const destinations = [];
+  const host = {kind:'test', target:'one', canSendTo: () => true,
+    send: async (_, target) => { destinations.push(target); return 'queued'; }};
+  ctx.returnHost = host;
+  claimController(ctx, {scope, engine:'first', controller_id:'a'});
+  const worker = launch(ctx, scope);
+  assert.equal(worker.status, 'running');
+  ctx.returnHost = {...host, target:'two'};
+  claimController(ctx, {scope, engine:'second', controller_id:'b'});
+  ctx.returnHost = host;
+  assert.throws(() => launch(ctx, scope), /before dispatching/);
+  const receipt = await until(() => find(ctx, scope)?.delivery_state === 'queued' && find(ctx, scope));
+  assert.deepEqual(destinations, ['two']);
+  assert.equal(receipt.origin_controller_id, 'a');
+  assert.equal(receipt.notified_controller_id, 'b');
+  const args = {scope, submission_id:receipt.submission_id};
+  await assert.rejects(actOnReturn(ctx, {...args, action:'receive'}), /current controller chat/);
+  assert.throws(() => postMessage(ctx, {...args, kind:'review', text:'accept'}), /current controller chat/);
+  ctx.returnHost = {...host, target:'two'};
+  await actOnReturn(ctx, {...args, action:'receive'});
+  assert.equal(find(ctx, scope).received_by, 'b');
+  await until(() => !ctx.activeProcesses.size);
+});
+
+test('a chat can complete only its fresh shell pairing and saves corrections before optional learning', async t => {
+  const {fixture, ctx, scope} = setup(t);
+  ctx.allowShellBinding = true;
+  const first = claimController(ctx, {scope, engine:'codex', controller_id:'a'});
+  const next = claimController(ctx, {scope, engine:'codex', controller_id:'b'});
+  assert.equal(next.claimed, false);
+  assert.ok(next.controller_brief.includes('record_progress'));
+  const env = {CODEX_THREAD_ID:'70000000-0000-0000-0000-000000000001'};
+  assert.throws(() => attachChat(ctx, first.chat_binding.argv.at(-1), env), /expired/);
+  const ticket = next.chat_binding.argv.at(-1);
+  assert.throws(() => attachChat(ctx, ticket, {...env, GOALOS_WORKER_ID:'w'}), /controller chat shell/);
+  assert.equal(attachChat(ctx, ticket, env).status, 'bound');
+  assert.throws(() => attachChat(ctx, ticket, env), /expired/);
+  assert.equal(chatForScope(ctx, scope).target, env.CODEX_THREAD_ID);
+  assert.equal(readHandoff(ctx, {scope}).chat_route_status, 'bound');
+  const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
+  config.engines.learn = {command:process.execPath, argsPrefix:['-e',
+    'process.stdin.resume();process.stdin.on("end",()=>console.log(JSON.stringify({outcome:"no_new_lesson",summary:"Checked",candidates:[]})))']};
+  config.autoLearn = {enabled:true, engine:'learn'};
+  writeFileSync(fixture.configPath, JSON.stringify(config));
+  const plain = recordProgress(ctx, {scope, sender:'b', text:'Routine note'});
+  assert.equal(plain.learning, undefined);
+  const correction = recordProgress(ctx, {scope, sender:'b', text:'Use normal playback.', learn_from_correction:true});
+  assert.match(readFileSync(correction.file,'utf8'), /Use normal playback/);
+  assert.equal(correction.learning.status, 'started');
+  await until(() => !ctx.learningInFlight.has(scope));
+  const runs = ctx.db.prepare('SELECT status, context_note FROM learning_runs WHERE scope=?').all(scope);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].status, 'no_new_lesson');
+  assert.match(runs[0].context_note, /Use normal playback/);
 });

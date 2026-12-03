@@ -100,6 +100,10 @@ CREATE TABLE IF NOT EXISTS worker_returns (
   received_at TEXT,
   received_by TEXT
 );
+CREATE TABLE IF NOT EXISTS worker_notice_targets (
+  submission_id TEXT PRIMARY KEY REFERENCES worker_returns(submission_id),
+  controller_id TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_worker_returns_worker ON worker_returns(worker_id, created_at);
 
 CREATE TABLE IF NOT EXISTS learnings (
@@ -223,6 +227,7 @@ export function createContext(explicitConfigPath) {
     learningPending: new Map(),
     learningProcesses,
     close() {
+      for (const timer of this.returnObservers?.values() ?? []) clearInterval(timer);
       for (const child of learningProcesses) {
         try { child.kill(); } catch {}
       }

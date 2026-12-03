@@ -48,6 +48,12 @@ function resolveMaybe(baseDir, value) {
   return path.isAbsolute(value) ? path.resolve(value) : path.resolve(baseDir, value);
 }
 
+export function controllerBrief(config) {
+  if (config.skills?.useBuiltin === false) return null;
+  const skill = readSafeFile(path.join(BUILTIN_SKILLS_DIR, 'goalos-controller', 'SKILL.md'), new Set());
+  return skill?.text.match(/<!-- goalos:controller-brief -->([\s\S]*?)<!-- \/goalos:controller-brief -->/)?.[1].trim() || null;
+}
+
 export function resolveRoleSkills(config, { role = 'executor', projectName, projectId, projectDir } = {}) {
   const cleanRole = String(role || 'executor').trim().toLowerCase();
   const seenReal = new Set();

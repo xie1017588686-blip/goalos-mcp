@@ -5,7 +5,7 @@ import { getPendingLearningPayload, isAcceptanceMessage, triggerAutoLearning } f
 import { ensureRuntimeLayout, isPathInside, preferredLayoutFile, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 import { securePath, fileText } from './ui/fs-api.mjs';
-import { confirmSubmission, deliverWorkerReturns, makeSubmissionId, receiveWorkerReturn, reserveSubmission, workerReturnIdentity, workerReturnReceipts } from './worker-returns.mjs';
+import { confirmSubmission, deliverWorkerReturns, makeSubmissionId, receiveWorkerReturn, reserveSubmission, requireCurrentChat, workerReturnIdentity, workerReturnReceipts } from './worker-returns.mjs';
 
 function diskBoard(ctx, scope, write = false, processNote = false) {
   const item = findWorkspaceItem(ctx.config, scope);
@@ -88,13 +88,23 @@ export function postWorkerMessage(ctx, proof, args) {
   }, { workerBoard: worker.source_board });
 }
 
-export function recordProgress(ctx,{scope,sender,text,phase}) {
+export function recordProgress(ctx,{scope,sender,text,phase,learn_from_correction = false}) {
   validateScope(scope);
   if(!diskScope(scope) || typeof text!=='string' || !text.trim() || typeof sender!=='string' || !sender.trim())throw new Error('Expected a disk task, author and work note.');
   const target=diskBoard(ctx,scope,true,true);
   const state = phase ?? 'update';
   if (!['update','working','waiting','blocked','recovered','review'].includes(state)) throw new Error('Invalid progress phase.');
   appendNote(target,sender,'<!-- goalos:phase '+state+' -->\n'+text.trim());
+  if (learn_from_correction === true) {
+    try {
+      const {status, run_id, reason} = triggerAutoLearning(ctx, {
+        scope, trigger_source: 'chat_correction', context_note: text.trim(),
+      });
+      return {scope, file:target, learning:{status, run_id, reason}};
+    } catch (error) {
+      return {scope, file:target, learning:{status:'failed', reason:error.message}};
+    }
+  }
   return {scope,file:target};
 }
 
@@ -139,6 +149,7 @@ export function postMessage(ctx, {
     const cleanSender = String(sender || 'controller').replace(/[\r\n]/g, ' ');
     const isSubmission = verifiedWorker && kind === 'submission';
     if (submission_id !== null) {
+      requireCurrentChat(ctx, scope);
       if (kind !== 'review' || !['controller', 'owner'].includes(sender_role)) throw new Error('Only controller reviews can link a submission.');
       const [receipt] = workerReturnReceipts(ctx, { scope, submission_id });
       if (!receipt || receipt.delivery_state === 'board_write_unknown' || (worker_id && worker_id !== receipt.worker_id)) {

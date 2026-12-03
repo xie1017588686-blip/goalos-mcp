@@ -14,7 +14,7 @@ import { runMcpServer } from '../src/mcp.mjs';
 import { getWorkerStatus } from '../src/runner.mjs';
 import { createUiServer } from '../src/ui.mjs';
 import { createTaskScaffold, initWorkspace } from '../src/workspace-init.mjs';
-import { codexQueueHost, workerReturnIdentity } from '../src/worker-returns.mjs';
+import { attachChat, codexQueueHost, workerReturnIdentity } from '../src/worker-returns.mjs';
 
 function parseFlags(argv) {
   let configPath;
@@ -51,7 +51,7 @@ function parseJsonArg(value) {
 }
 
 function printHelp() {
-  console.log(`goalos-mcp v0.5.2
+  console.log(`goalos-mcp v0.5.3
 
 Usage:
   goalos-mcp [--config <path>] [--controller]               Start MCP stdio server
@@ -166,7 +166,16 @@ async function main() {
     return;
   }
 
-  if (controllerMode) ctx.returnHost = codexQueueHost();
+  if (command === 'attach-chat') {
+    try { console.log(JSON.stringify(attachChat(ctx, rawArg))); } finally { ctx.close(); }
+    return;
+  }
+  if (controllerMode) {
+    // A nested client's MCP process may inherit the parent thread ID. Only the
+    // claiming chat's shell can attest its identity for a stdio connection.
+    ctx.allowShellBinding = !command && process.env.GOALOS_CODEX_QUEUE === '1';
+    if (!ctx.allowShellBinding) ctx.returnHost = codexQueueHost();
+  }
 
   if (command === 'watch-board') {
     serveWatcher(ctx);

@@ -85,7 +85,7 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
           .get(scope, seat, route.engine);
         const worker = dispatchWorker(ctx, { scope, name: seat, cwd: previous?.cwd ?? route.dir, engine: route.engine, prompt: text, boardReply: true,
           gpu_lock: previous?.gpu_lock,
-          resume_worker_id: config.engines[route.engine].mode === 'codex' && previous?.session_id ? previous.worker_id : undefined });
+          resume_worker_id: config.engines[route.engine].mode === 'codex' && previous?.session_id ? previous.worker_id : undefined }, {fromBoardWatcher:true});
         update.run('submitted', worker.worker_id, scope, seat, hash);
         report({ scope, seat, state: 'submitted', worker_id: worker.worker_id });
       } catch (error) {

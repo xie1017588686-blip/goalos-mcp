@@ -9,7 +9,7 @@ import { selectInjectedLearnings } from './learning.mjs';
 import { primeSeat } from './seat-routes.mjs';
 import { resolveRoleSkills } from './skills.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
-import { bindWorkerReturn } from './worker-returns.mjs';
+import { bindWorkerReturn, boardControllerTransport, chatForScope } from './worker-returns.mjs';
 
 const stopProcesses = new WeakMap();
 const taskkill = promisify(execFile);
@@ -172,6 +172,7 @@ function startWorkerProcess(ctx, job) {
   let child;
   const env = { ...process.env, ...engineDef.env, GOALOS_SCOPE: scope, GOALOS_WORKER_ID: workerId, GOALOS_ROLE: role };
   if (returnProof) {
+    delete env.CODEX_THREAD_ID;
     delete env.GOALOS_CODEX_QUEUE;
     delete env.GOALOS_CODEX_QUEUE_COMMAND;
     env.GOALOS_CONFIG = ctx.config.configPath;
@@ -196,14 +197,15 @@ function startWorkerProcess(ctx, job) {
 
   ctx.activeProcesses.set(workerId, child);
   ctx.db.prepare('UPDATE workers SET status = ?, pid = ? WHERE worker_id = ?').run('running', child.pid ?? null, workerId);
+  const transport = job.returnTransport;
   let delivering;
   const pollReturns = () => {
-    if (delivering || !returnProof || !ctx.returnHost || ctx.db.isOpen === false) return;
-    delivering = sendBoardReturns(ctx, { workerId }).catch(error => {
+    if (delivering || !returnProof || !transport || ctx.db.isOpen === false) return;
+    delivering = sendBoardReturns(ctx, { workerId, scope, transport }).catch(error => {
       if (ctx.db.isOpen !== false) console.error('[goalos-mcp] Worker return poll failed:', error.message);
     }).finally(() => { delivering = undefined; });
   };
-  const returnTimer = returnProof && ctx.returnHost ? setInterval(pollReturns, 500) : null;
+  const returnTimer = returnProof && transport ? setInterval(pollReturns, 500) : null;
   returnTimer?.unref();
 
   let settled = false;
@@ -337,9 +339,12 @@ export function dispatchWorker(ctx, {
   resume_worker_id,
   boardReply = false,
   gpu_lock = null,
-  notify_origin = Boolean(ctx.returnHost),
-}) {
+  notify_origin,
+}, {fromBoardWatcher = false} = {}) {
   validateScope(scope);
+  const returnTransport = diskScope(scope)
+    ? (fromBoardWatcher ? boardControllerTransport(ctx, scope) : chatForScope(ctx, scope)) : null;
+  notify_origin ??= Boolean(returnTransport);
   if (typeof prompt !== 'string' || !prompt.trim()) {
     throw new Error('dispatch_worker requires a non-empty "prompt".');
   }
@@ -403,7 +408,7 @@ export function dispatchWorker(ctx, {
     ctx.db.exec('BEGIN IMMEDIATE');
     try {
       insertWorker();
-      returnProof = bindWorkerReturn(ctx, { scope, workerId, sourceBoard, notifyOrigin: notify_origin === true });
+      returnProof = bindWorkerReturn(ctx, { scope, workerId, sourceBoard, notifyOrigin: notify_origin === true, transport: returnTransport });
       ctx.db.exec('COMMIT');
     } catch (error) {
       ctx.db.exec('ROLLBACK');
@@ -435,16 +440,17 @@ export function dispatchWorker(ctx, {
     gpuLock: lockKey,
     resumeSessionId,
     returnProof,
+    returnTransport: notify_origin ? returnTransport : null,
   };
 
   if (lockBusy) {
     if (!ctx.gpuQueues.has(lockKey)) ctx.gpuQueues.set(lockKey, []);
     ctx.gpuQueues.get(lockKey).push(job);
-    return { worker_id: workerId, scope, name: cleanName, status: 'queued', gpu_lock: lockKey, log_path: logPath };
+    return { worker_id: workerId, scope, name: cleanName, return_route: sourceBoard && notify_origin ? 'current_controller_chat' : 'board', status: 'queued', gpu_lock: lockKey, log_path: logPath };
   }
 
   startWorkerProcess(ctx, job);
-  return { worker_id: workerId, scope, name: cleanName, status: 'running', gpu_lock: lockKey, log_path: logPath };
+  return { worker_id: workerId, scope, name: cleanName, return_route: sourceBoard && notify_origin ? 'current_controller_chat' : 'board', status: 'running', gpu_lock: lockKey, log_path: logPath };
 }
 
 export function getWorkerStatus(ctx, { scope, worker_id, tail_lines = 25 }) {
