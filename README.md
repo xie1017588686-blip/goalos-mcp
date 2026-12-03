@@ -47,6 +47,12 @@ node --experimental-sqlite bin/goalos-mcp.mjs init-config
 
 旧式配置项目仍支持文件编辑、画廊、学习与清理工具；`npm run demo-ui` 在临时目录演示这一模式。项目发现、留言和交接的日常入口是磁盘工作区。[主控技能](skills/goalos-controller/SKILL.md) · [工作台技能](skills/goalos-workbench/SKILL.md)
 
+## 可选 GitHub 回传通道
+
+该功能默认关闭，不放置绑定文件时完全不启用。需要把外部审核或异步消息同步到本地任务时，只需准备一个自己的 GitHub 私有仓库作为信箱，完成本机 `gh auth login`，并在 `~/.goalos/config.json` 同目录放置 `github-messaging.json`（按精确哈希授权收件并回写不可变回执）或 `github-review.json`（按 Ed25519 签名索引只追加的审核增量日志）。
+
+本机监听器仅负责轮询验签、入库并在 `handoff` 中呈现记录与回写回执，不会根据远端消息自动派单或执行外部命令；远端写入方（例如接了 GitHub 的外部 Agent、审核脚本或 CI）由使用者自行接入。[接入与协议说明](docs/github-messaging.md) · [消息绑定模板](templates/github-messaging.example.json) · [审核日志模板](templates/github-review.example.json)
+
 ## 验证
 
 ```sh

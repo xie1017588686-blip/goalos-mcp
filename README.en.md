@@ -47,6 +47,12 @@ A brief may declare `Deliverable | editor | draft.md | review | First draft`. A 
 
 Configured legacy projects also support document editing, galleries, lessons, and cleanup; run `npm run demo-ui` for an isolated preview of that mode. [Controller skill](skills/goalos-controller/SKILL.md) · [Workbench skill](skills/goalos-workbench/SKILL.md)
 
+## Optional GitHub transport
+
+Disabled by default until a binding file is placed beside `~/.goalos/config.json`. To sync external messages or signed review increments into a local task, bring your own private GitHub repository as a message hub, sign in locally with `gh auth login`, and add `github-messaging.json` (allowlisted message inbox + immutable receipts) or `github-review.json` (Ed25519-signed append-only review log).
+
+The local watcher only polls, verifies, indexes into SQLite (surfaced in `handoff`), and publishes receipts back to GitHub; remote messages never trigger dispatches or shell commands. The remote producer (an external agent with GitHub access, reviewer script, or CI workflow) is configured separately by the operator. [Setup & protocol guide](docs/github-messaging.md) · [Message binding template](templates/github-messaging.example.json) · [Review log template](templates/github-review.example.json)
+
 ## Verify
 
 ```sh

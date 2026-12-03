@@ -1,0 +1,15 @@
+{
+  "repo": "owner/goalos-hub",
+  "branch": "main",
+  "inbox": "messaging/inbox/goalos/demo",
+  "outbox": "messaging/outbox/goalos/demo",
+  "project": "example",
+  "task": "demo-task",
+  "scope": "p-replace-with-handoff-scope/t-replace-with-task-scope",
+  "sender": "remote-reviewer",
+  "recipient": "goalos",
+  "intervalSeconds": 120,
+  "grants": [
+    "0000000000000000000000000000000000000000000000000000000000000000"
+  ]
+}
