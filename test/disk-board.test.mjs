@@ -17,7 +17,7 @@ test('disk task: baseline, one delivery across restart, fresh handoff, durable v
   mkdirSync(dir, { recursive: true });
   mkdirSync(other);
   const board = path.join(dir, 'board.md');
-  writeFileSync(board, '@writer historical message\n');
+  writeFileSync(board, '@writer historical message\n' + 'Long history entry.\n'.repeat(28_000));
   ctx.config.boardRoutes = [{ taskDirectory: dir, seat: 'writer', engine: 'probe' }];
   const events = [];
   let stop = startBoardWatch(ctx, evt => events.push(evt));
@@ -35,9 +35,10 @@ test('disk task: baseline, one delivery across restart, fresh handoff, durable v
   assert.equal(item.workers[0].status, 'completed');
   assert.equal(readHandoff(ctx, { keyword: 'active', document: 'draft.md' }).text, 'independent draft');
   assert.equal(claimController(ctx, { scope: item.scope, engine: 'new' }).claimed, true);
+  const { head_seq } = readBoard(ctx, { scope: item.scope });
   postMessage(ctx, { scope: item.scope, text: 'Reviewed the draft' });
   assert.match(readFileSync(board, 'utf8'), /Reviewed the draft/);
-  assert.ok(readBoard(ctx, { scope: item.scope }).messages.some(m => m.text === 'Reviewed the draft'));
+  assert.ok(readBoard(ctx, { scope: item.scope, since: head_seq }).messages.some(m => m.text === 'Reviewed the draft'));
   const outsider = readHandoff(ctx, { keyword: 'other' });
   assert.throws(() => postMessage(ctx, { scope: outsider.scope, text: 'unauthorized' }), /outside authorized/);
   assert.equal(events.filter(e => e.state === 'submitted').length, 1);
@@ -51,7 +52,7 @@ test('task grant added after startup: web follow-up waits for the directly dispa
   const ctx = fixture.openContext();
   const dir = path.join(fixture.projectRoot,'docs','tasks','new-grant');
   mkdirSync(dir,{recursive:true});
-  writeFileSync(path.join(dir,'board.md'),'@operator historical brief\n@phantom mentioned only\n');
+  writeFileSync(path.join(dir,'board.md'),'@operator historical brief\n@phantom mentioned only\n' + 'Long history entry.\n'.repeat(28_000));
   ctx.config.workspaceView=true;
   const stop = startBoardWatch(ctx);
   const {server,url}=await createUiServer(ctx,{port:0});

@@ -1,15 +1,15 @@
-import { boardMentions } from './seat-routes.mjs';
+import { boardMentions, readDispatchBoard, taskRoutes } from './seat-routes.mjs';
 import { lstatSync, watch } from 'node:fs';
 import path from 'node:path';
 import { triggerAutoLearning } from './auto-learn.mjs';
 import { discoverWorkspace } from './workspace.mjs';
-import { fileText, securePath } from './ui/fs-api.mjs';
+import { securePath } from './ui/fs-api.mjs';
 import { DEFAULT_LAYOUT, preferredLayoutFile, refreshBoardConfig, workspaceRoots } from './config.mjs';
-import { taskRoutes } from './seat-routes.mjs';
 import { dispatchWorker } from './runner.mjs';
+import { deliverLearningNotices } from './worker-returns.mjs';
 
 // Routes grant delivery rights. Discovering a project never grants those rights.
-export function startBoardWatch(ctx, report = console.log, heartbeat = () => {}, ownsLease = () => true) {
+export function startBoardWatch(ctx, report = console.log, heartbeat = () => {}, ownsLease = () => true, { invoke } = {}) {
   const { config, db } = ctx;
   const observers = new Map();
   const lastActivity = new Map();
@@ -63,7 +63,7 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
     const stat=lstatSync(board,{bigint:true,throwIfNoEntry:false});
     const revision=stat ? [stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':') : 'absent';
     if(route.revision===revision && !route.pending)return;
-    const body = stat ? fileText(securePath(workspaceRoots(config), board)) : '';
+    const body = stat ? readDispatchBoard(config, board) : '';
     const messages = boardMentions(body, seat);
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -110,6 +110,16 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
       if (res.status === 'started') report({ scope: task.scope, state: 'learning_started', run_id: res.run_id });
     }
   }
+  let stopped = false;
+  let sendingLearningNotices = false;
+  function sendLearningNotices() {
+    if (sendingLearningNotices) return;
+    sendingLearningNotices = true;
+    void deliverLearningNotices(ctx, tasks.map(task => task.scope), { invoke, ownsLease: () => !stopped && ownsLease() })
+      .catch(error => report({ error: error.message }))
+      .finally(() => { sendingLearningNotices = false; });
+  }
+
   const poll = () => {
     if (!ownsLease()) return;
     let failure = '';
@@ -118,11 +128,15 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
         try { scan(route); } catch (error) { failure = error.message; report({ scope: route.scope, error: failure }); }
       }
       checkIdleLearning();
+      sendLearningNotices();
     } catch (error) { failure = error.message; report({ error: failure }); }
     heartbeat(failure);
   };
-  for (const route of currentRoutes()) scan(route);
+  poll();
   const timer = setInterval(poll, 1000);
-  heartbeat('');
-  return () => { clearInterval(timer); for (const observer of observers.values()) observer.close(); };
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    for (const observer of observers.values()) observer.close();
+  };
 }

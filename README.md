@@ -21,7 +21,7 @@ node --experimental-sqlite bin/goalos-mcp.mjs new-task 示例项目 新任务 --
 
 所有目录命名规则（`layout.taskDirs`、`layout.files`、`layout.ignoreDirs`）、跨盘挂载项目（`extraProjects`）、三层 Skill（`skills`）与自动学习策略（`autoLearn`）均在 `~/.goalos/config.json` 里按 JSON 配置，不写死路径。[配置示例](templates/goalos.config.example.json)
 
-看板内置 **「经验」** 标签页，实时展示后台学习运行状态、待确认经验草案、已生效经验库与可视化配置开关（自动闭环学习、后台空闲增量扫盘、学习引擎切换与一键立即复盘）。自动学习默认纯异步运行，抽出草案后立即回传主控并在聊天或看板由人拍板范围（本任务 / 本项目 / 通用）后才正式生效。[主控技能](skills/goalos-controller/SKILL.md) · [执行技能](skills/goalos-executor/SKILL.md) · [核验技能](skills/goalos-verifier/SKILL.md) · [工作台技能](skills/goalos-workbench/SKILL.md)
+看板内置 **「经验」** 标签页，实时展示后台学习运行状态、待确认经验草案、已生效经验库与可视化配置开关（自动闭环学习、后台空闲增量扫盘、学习引擎切换与一键立即复盘）。自动学习在后台提炼草案。Owner 在聊天或看板确认采纳及生效范围后，经验才会用于后续工作。[主控技能](skills/goalos-controller/SKILL.md) · [执行技能](skills/goalos-executor/SKILL.md) · [核验技能](skills/goalos-verifier/SKILL.md) · [工作台技能](skills/goalos-workbench/SKILL.md)
 
 在 MCP 客户端登记以下命令，把示例路径换成实际检出位置：
 
@@ -61,6 +61,8 @@ node --experimental-sqlite bin/goalos-mcp.mjs new-task 示例项目 新任务 --
 本机 Codex 会话可通过公开的 `codex queue` 收到工位交稿通知。为控制器 MCP 启动环境启用 `GOALOS_CODEX_QUEUE=1`，由认领聊天的命令行环境提供真实的 `CODEX_THREAD_ID`，并确保原生 `codex` 可执行（必要时设置 `GOALOS_CODEX_QUEUE_COMMAND`）。`claim_controller` 将当次租约与会话绑定，派单先核对认领会话，交稿按工单的现任主控投递，单次派单可传 `notify_origin:false`。交稿会请求向现任主控会话排队并尝试恢复；队列确认只表示宿主接单，主控实读后再登记收件。要求聊天回传但尚未绑定时，派单会在启动前返回错误，投递结果不明时保留原件供核查。工位直接写旧式 Markdown 仍可在原板阅读。
 
 在按白名单传环境变量的 Codex MCP 配置中，用 `env_vars` 允许 `CODEX_THREAD_ID` 和 `GOALOS_WORKER_RETURN_PROOF` 从启动进程传入。交互式 MCP 的启动环境可能来自父聊天；认领时在本聊天的 shell 执行返回的一次性 `attach-chat` 参数并回读，完成可核验绑定。工位证明由 GoalOS 按次生成。聊天正在作答时，排队通知可以在当前答复结束后才进入原聊天。
+
+启用看板监听后，新产出的待审学习也沿用这条聊天回传。监听按任务查找当前绑定的主控，所以学习期间换班会把新草案送到继任聊天。没有有效绑定时，草案等待接班。队列是否接单无法确认时，先核对原聊天，避免重发。上线前的待审草案仍可在学习页审核。
 
 ## 可选 GitHub 回传通道
 

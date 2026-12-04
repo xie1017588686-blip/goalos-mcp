@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const runFile = promisify(execFile);
+const learningNoticeRetryMs = 30_000;
 const threadId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 export function codexQueueHost(env = process.env, invoke = runFile) {
@@ -15,26 +16,39 @@ export function codexQueueHost(env = process.env, invoke = runFile) {
     kind: 'codex_queue',
     target,
     canSendTo: destination => threadId.test(destination),
-    async send({ submission_id, scope, worker_id }, destination = target) {
-      if (!threadId.test(destination)) throw new Error('Invalid registered controller destination.');
+    send({ submission_id, scope, worker_id }, destination = target) {
       const message = [
         'GoalOS automated submission notice',
         `A worker submitted to the original task board. Scope: ${scope}. Worker: ${worker_id}. Receipt: ${submission_id}.`,
         'Open GoalOS return_receipts and the original board to inspect the submission.',
       ].join('\n');
-      try {
-        const output = await invoke(command, ['queue', '--thread', destination, '--message', message, '--resume'], {
-          windowsHide: true, timeout: 15_000,
-        });
-        // The CLI can succeed while warning that the target session did not resume.
-        const warning = String(output?.stderr ?? '');
-        return /(?:warn|fail|unable|could not).*resum|resum.*(?:warn|fail|unable|could not)/is.test(warning)
-          ? 'queued_resume_unconfirmed' : 'queued';
-      } catch (error) {
-        return error.code === 'ENOENT' ? 'retryable' : 'unknown';
-      }
+      return enqueue(message, destination);
+    },
+    sendLearning({ candidate_id, scope, pattern, suggested_scope }) {
+      const message = [
+        'GoalOS learning review ready',
+        `Task scope: ${scope}. Candidate: ${candidate_id}.`,
+        `Summary: ${pattern.replace(/\s+/g, ' ').trim()}. Suggested scope: ${suggested_scope}.`,
+        'Use GoalOS handoff with the exact task scope to read the draft. After reading, tell the Owner in one sentence what it prevents and ask for their decision. Use learning_review only after the Owner decides.',
+      ].join('\n');
+      return enqueue(message, target);
     },
   };
+
+  async function enqueue(message, destination) {
+    if (!threadId.test(destination)) throw new Error('Invalid registered controller destination.');
+    try {
+      const output = await invoke(command, ['queue', '--thread', destination, '--message', message, '--resume'], {
+        windowsHide: true, timeout: 15_000,
+      });
+      // The CLI can succeed while warning that the target session did not resume.
+      const warning = String(output?.stderr ?? '');
+      return /(?:warn|fail|unable|could not).*resum|resum.*(?:warn|fail|unable|could not)/is.test(warning)
+        ? 'queued_resume_unconfirmed' : 'queued';
+    } catch (error) {
+      return error.code === 'ENOENT' ? 'retryable' : 'unknown';
+    }
+  }
 }
 
 // A controller MCP can start outside the chat shell. Pair only the lease it just claimed.
@@ -75,10 +89,58 @@ export function chatForScope(ctx, scope) {
 }
 
 // Authorized board watchers have no chat of their own. Use only the registered task route.
-export function boardControllerTransport(ctx, scope) {
-  const route = ctx.db.prepare(`SELECT host_target FROM controllers JOIN controller_return_hosts
+function registeredBoardHost(ctx, scope) {
+  return ctx.db.prepare(`SELECT controller_id, claimed_at, host_target FROM controllers JOIN controller_return_hosts
     USING(scope,controller_id,claimed_at) WHERE scope=? AND host_kind='codex_queue'`).get(scope);
-  return route ? codexQueueHost({...process.env, GOALOS_CODEX_QUEUE:'1', CODEX_THREAD_ID:route.host_target}) : null;
+}
+
+export function boardControllerTransport(ctx, scope) {
+  const route = registeredBoardHost(ctx, scope);
+  return route ? makeBoardHost(route.host_target) : null;
+}
+
+function makeBoardHost(destination, invoke) {
+  return codexQueueHost({...process.env, GOALOS_CODEX_QUEUE:'1', CODEX_THREAD_ID:destination}, invoke);
+}
+
+const hostDelivery = {
+  queued: { state: 'queued', detail: 'host_queue_acknowledged' },
+  queued_resume_unconfirmed: { state: 'queued', detail: 'host_queue_acknowledged_resume_unconfirmed' },
+  retryable: { state: 'retryable', detail: 'host_command_not_started' },
+  unknown: { state: 'unknown', detail: 'host_enqueue_unconfirmed' },
+};
+
+export async function deliverLearningNotices(ctx, scopes, { invoke, ownsLease = () => true } = {}) {
+  const ready = "(state='pending' OR (state='retryable' AND (attempted_at IS NULL OR attempted_at <= ?)))";
+  const pending = ctx.db.prepare(`SELECT c.candidate_id, c.scope, c.pattern, c.suggested_scope
+    FROM learning_notice_delivery d JOIN learning_candidates c USING(candidate_id)
+    WHERE c.scope=? AND c.status='pending_review' AND ${ready}
+    ORDER BY c.created_at, c.candidate_id LIMIT 10`);
+  const reserve = ctx.db.prepare(`UPDATE learning_notice_delivery
+    SET state='unknown',detail='host_enqueue_unconfirmed',controller_id=?,claimed_at=?,host_target=?,attempted_at=?
+    WHERE candidate_id=? AND ${ready}
+    AND EXISTS (SELECT 1 FROM learning_candidates WHERE candidate_id=? AND scope=? AND status='pending_review')
+    AND EXISTS (SELECT 1 FROM controllers JOIN controller_return_hosts USING(scope,controller_id,claimed_at)
+      WHERE scope=? AND controller_id=? AND claimed_at=? AND host_kind='codex_queue' AND host_target=?)`);
+  const finish = ctx.db.prepare('UPDATE learning_notice_delivery SET state=?,detail=? WHERE candidate_id=?');
+  const stateSince = new Date(Date.now() - learningNoticeRetryMs).toISOString();
+  for (const scope of scopes) {
+    if (!ctx.db.isOpen || !ownsLease()) return;
+    for (const candidate of pending.all(scope, stateSince)) {
+      if (!ctx.db.isOpen || !ownsLease()) return;
+      const route = registeredBoardHost(ctx, scope);
+      const host = route && makeBoardHost(route.host_target, invoke);
+      if (!host) break;
+      const { controller_id, claimed_at, host_target } = route;
+      const { candidate_id } = candidate;
+      if (!reserve.run(controller_id, claimed_at, host_target, new Date().toISOString(), candidate_id, stateSince,
+        candidate_id, scope, scope, controller_id, claimed_at, host_target).changes) continue;
+      const result = await host.sendLearning(candidate);
+      if (!ctx.db.isOpen) return;
+      const delivery = hostDelivery[result];
+      finish.run(delivery.state, delivery.detail, candidate_id);
+    }
+  }
 }
 
 export function bindWorkerReturn(ctx, { scope, workerId, sourceBoard, notifyOrigin, transport }) {
@@ -212,12 +274,10 @@ export async function deliverWorkerReturns(ctx, { workerId, scope, submissionId,
     } catch {
       result = 'unknown';
     }
-    const state = result === 'queued_resume_unconfirmed' ? 'queued'
-      : ['queued', 'retryable'].includes(result) ? result : 'unknown';
-    const detail = { queued: result === 'queued_resume_unconfirmed' ? 'host_queue_acknowledged_resume_unconfirmed' : 'host_queue_acknowledged', retryable: 'host_command_not_started', unknown: 'host_enqueue_unconfirmed' };
+    const delivery = Object.hasOwn(hostDelivery, result) ? hostDelivery[result] : hostDelivery.unknown;
     if (ctx.db.isOpen !== false) {
       ctx.db.prepare('UPDATE worker_returns SET delivery_state=?, delivery_detail=? WHERE submission_id=?')
-        .run(state, detail[state], row.submission_id);
+        .run(delivery.state, delivery.detail, row.submission_id);
     }
   }
 }

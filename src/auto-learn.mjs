@@ -523,45 +523,14 @@ export function triggerAutoLearning(ctx, {
       let inserted = 0;
 
       withOpenDb(ctx, db => {
-        if (parsed.candidates.length > 0) {
-          const checkDup = db.prepare(
-            "SELECT 1 FROM learning_candidates WHERE scope = ? AND pattern = ? AND status = 'pending_review'"
-          );
-          const insertCand = db.prepare(
-            `INSERT INTO learning_candidates (
-               candidate_id, run_id, scope, project, project_name, task_name, suggested_scope, role,
-               pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path,
-               rationale, status, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?)`
-          );
-          for (const cand of parsed.candidates) {
-            if (checkDup.get(scope, cand.pattern)) continue;
-            const candId = `cand_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-            insertCand.run(
-              candId, runId, scope, target.projectId, target.projectName, target.taskName,
-              cand.suggested_scope, cand.role, cand.pattern, cand.when_it_happens,
-              cand.bad_example, cand.good_example, cand.check_how, cand.scope_limit,
-              cand.evidence_path, cand.rationale, finishedAt
-            );
-            inserted += 1;
-          }
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          inserted = persistLearningResult(db, scope, target, runId, parsed, finishedAt, delta.nextCursor);
+          db.exec('COMMIT');
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
         }
-
-        const finalStatus = inserted > 0 ? 'done' : 'no_new_lesson';
-        db.prepare(
-          `UPDATE learning_runs SET status = ?, candidate_count = ?, summary = ?, finished_at = ? WHERE run_id = ?`
-        ).run(finalStatus, inserted, parsed.summary, finishedAt, runId);
-
-        db.prepare(
-          `INSERT INTO learning_cursors (scope, board_lines, process_hash, files_hash, last_run_id, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(scope) DO UPDATE SET
-             board_lines = excluded.board_lines,
-             process_hash = excluded.process_hash,
-             files_hash = excluded.files_hash,
-             last_run_id = excluded.last_run_id,
-             updated_at = excluded.updated_at`
-        ).run(scope, delta.nextCursor.board_lines, delta.nextCursor.process_hash, delta.nextCursor.files_hash, runId, finishedAt);
       });
 
       return { run_id: runId, status: inserted > 0 ? 'done' : 'no_new_lesson', candidate_count: inserted, summary: parsed.summary };
@@ -594,6 +563,52 @@ export function triggerAutoLearning(ctx, {
     async: true,
     _promise: promise,
   };
+}
+
+function persistLearningResult(db, scope, target, runId, parsed, finishedAt, cursor) {
+  let inserted = 0;
+  if (parsed.candidates.length > 0) {
+    const checkDup = db.prepare(
+      "SELECT 1 FROM learning_candidates WHERE scope = ? AND pattern = ? AND status = 'pending_review'"
+    );
+    const insertCand = db.prepare(
+      `INSERT INTO learning_candidates (
+         candidate_id, run_id, scope, project, project_name, task_name, suggested_scope, role,
+         pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path,
+         rationale, status, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?)`
+    );
+    const enqueueNotice = db.prepare('INSERT INTO learning_notice_delivery (candidate_id) VALUES (?)');
+    for (const cand of parsed.candidates) {
+      if (checkDup.get(scope, cand.pattern)) continue;
+      const candId = `cand_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      insertCand.run(
+        candId, runId, scope, target.projectId, target.projectName, target.taskName,
+        cand.suggested_scope, cand.role, cand.pattern, cand.when_it_happens,
+        cand.bad_example, cand.good_example, cand.check_how, cand.scope_limit,
+        cand.evidence_path, cand.rationale, finishedAt
+      );
+      enqueueNotice.run(candId);
+      inserted += 1;
+    }
+  }
+
+  const finalStatus = inserted > 0 ? 'done' : 'no_new_lesson';
+  db.prepare(
+    `UPDATE learning_runs SET status = ?, candidate_count = ?, summary = ?, finished_at = ? WHERE run_id = ?`
+  ).run(finalStatus, inserted, parsed.summary, finishedAt, runId);
+
+  db.prepare(
+    `INSERT INTO learning_cursors (scope, board_lines, process_hash, files_hash, last_run_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(scope) DO UPDATE SET
+       board_lines = excluded.board_lines,
+       process_hash = excluded.process_hash,
+       files_hash = excluded.files_hash,
+       last_run_id = excluded.last_run_id,
+       updated_at = excluded.updated_at`
+  ).run(scope, cursor.board_lines, cursor.process_hash, cursor.files_hash, runId, finishedAt);
+  return inserted;
 }
 
 export function reviewLearningCandidate(ctx, {

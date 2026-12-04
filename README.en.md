@@ -60,6 +60,8 @@ Configured legacy projects also support document editing, galleries, lessons, an
 
 Enable `GOALOS_CODEX_QUEUE=1` for the controller MCP, allow the launcher to pass `CODEX_THREAD_ID` and `GOALOS_WORKER_RETURN_PROOF` through the Codex server's `env_vars`, and make the native `codex` executable available. GoalOS generates the worker proof per launch. Claim the task from the controller chat before dispatch. Complete the one-time pairing command returned by the interactive MCP in the claiming chat’s own shell. A nested MCP process may inherit an outer chat ID. A verified submission is routed to the task’s current registered controller, including after a takeover, and can arrive after its current turn finishes. A queue acknowledgment, a controller receipt, and a review decision are recorded separately.
 
+With the board watcher running, new learning drafts use the same chat queue. The watcher looks up the current controller for the task, so a draft that completes after a handoff reaches the successor. A draft waits while the task has no valid chat binding. If the queue result is uncertain, check the target chat before retrying. Drafts created before the upgrade remain available in the Learning tab.
+
 ## Optional GitHub transport
 
 Disabled by default until a binding file is placed beside `~/.goalos/config.json`. To sync external messages or signed review increments into a local task, bring your own private GitHub repository as a message hub, sign in locally with `gh auth login`, and add `github-messaging.json` (allowlisted message inbox + immutable receipts) or `github-review.json` (Ed25519-signed append-only review log).
