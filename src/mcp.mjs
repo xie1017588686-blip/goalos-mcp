@@ -445,7 +445,7 @@ export async function runMcpServer(ctx, { controllerMode = false, workerProof, i
         protocolVersion: '2025-06-18',
         capabilities: { tools: {} },
         ...(controllerMode && !worker ? {instructions: 'When assigned as controller, use handoff then claim_controller and follow the returned controller_brief before dispatch.'} : {}),
-        serverInfo: { name: 'goalos-mcp', version: '0.5.3' },
+        serverInfo: { name: 'goalos-mcp', version: '0.5.4' },
       };
     } else if (method === 'ping') {
       reply.result = {};
@@ -474,7 +474,7 @@ export async function runMcpServer(ctx, { controllerMode = false, workerProof, i
           if (controllerMode && !worker && result && typeof result === 'object' && !Array.isArray(result)
               && !result.pending_learning_reviews && toolName !== 'workspace_init') {
             const targetScope = params?.arguments?.scope ?? result.scope;
-            const pending = getPendingLearningPayload(ctx, targetScope);
+            const pending = targetScope ? getPendingLearningPayload(ctx, targetScope) : null;
             if (pending) result = { ...result, pending_learning_reviews: pending };
           }
           reply.result = { content: [{ type: 'text', text: JSON.stringify(result) }] };

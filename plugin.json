@@ -1,7 +1,7 @@
 {
   "name": "goalos-mcp",
   "displayName": "GoalOS MCP Workbench",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Model-agnostic GoalOS MCP workbench with controller handoff, shared board, worker dispatch, structured learnings, and safe cleanup.",
   "suggestedPrompts": [
     "Take over as controller for my project scope using goalos-controller",

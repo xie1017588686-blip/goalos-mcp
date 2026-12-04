@@ -179,6 +179,16 @@ CREATE TABLE IF NOT EXISTS learning_candidates (
 CREATE INDEX IF NOT EXISTS idx_learning_candidates_status ON learning_candidates(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_learning_candidates_scope ON learning_candidates(scope, status);
 
+CREATE TABLE IF NOT EXISTS learning_notice_delivery (
+  candidate_id TEXT PRIMARY KEY REFERENCES learning_candidates(candidate_id),
+  state TEXT NOT NULL DEFAULT 'pending',
+  detail TEXT,
+  controller_id TEXT,
+  claimed_at TEXT,
+  host_target TEXT,
+  attempted_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS task_meta (
   scope TEXT PRIMARY KEY,
   state TEXT NOT NULL DEFAULT 'active',
@@ -202,6 +212,12 @@ function migrateLearningsTable(db) {
   }
 }
 
+function migrateLearningNoticeTable(db) {
+  const columns = new Set(db.prepare('PRAGMA table_info(learning_notice_delivery)').all().map(column => column.name));
+  if (!columns.has('host_target')) db.exec('ALTER TABLE learning_notice_delivery ADD COLUMN host_target TEXT');
+  if (!columns.has('attempted_at')) db.exec('ALTER TABLE learning_notice_delivery ADD COLUMN attempted_at TEXT');
+}
+
 export function openDb(config) {
   ensureRuntimeLayout(config);
   const dbPath = path.join(config.runtimeRoot, 'state', 'workbench.sqlite');
@@ -211,6 +227,7 @@ export function openDb(config) {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);
   migrateLearningsTable(db);
+  migrateLearningNoticeTable(db);
   return db;
 }
 
