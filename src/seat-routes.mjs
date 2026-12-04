@@ -21,6 +21,10 @@ export function taskRoutes(ctx, scope, directory) {
   return result;
 }
 
+export function readDispatchBoard(config, board) {
+  return fileText(securePath(workspaceRoots(config), board), Infinity);
+}
+
 export function boardMentions(body, seat) {
   return body.split(/\r?\n/).slice(0, -1)
       .map(line => line.match(/^\s*(?:-\s+)?@([\p{L}\p{N}_-]+)[\s：:]+(.+)$/u))
@@ -37,7 +41,7 @@ export function primeSeat(ctx, scope, seat, board) {
   db.exec('BEGIN IMMEDIATE');
   try {
     if (db.prepare('INSERT OR IGNORE INTO board_route_init VALUES(?,?)').run(scope,seat).changes && existsSync(board)) {
-      const text = fileText(securePath(workspaceRoots(ctx.config), board));
+      const text = readDispatchBoard(ctx.config, board);
       const insert = db.prepare("INSERT OR IGNORE INTO board_delivery VALUES(?,?,?,'baseline',NULL)");
       for (const msg of boardMentions(text, seat)) insert.run(scope,seat,msg.hash);
     }

@@ -1,11 +1,10 @@
-import { boardMentions } from './seat-routes.mjs';
+import { boardMentions, readDispatchBoard, taskRoutes } from './seat-routes.mjs';
 import { lstatSync, watch } from 'node:fs';
 import path from 'node:path';
 import { triggerAutoLearning } from './auto-learn.mjs';
 import { discoverWorkspace } from './workspace.mjs';
-import { fileText, securePath } from './ui/fs-api.mjs';
+import { securePath } from './ui/fs-api.mjs';
 import { DEFAULT_LAYOUT, preferredLayoutFile, refreshBoardConfig, workspaceRoots } from './config.mjs';
-import { taskRoutes } from './seat-routes.mjs';
 import { dispatchWorker } from './runner.mjs';
 import { deliverLearningNotices } from './worker-returns.mjs';
 
@@ -64,7 +63,7 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
     const stat=lstatSync(board,{bigint:true,throwIfNoEntry:false});
     const revision=stat ? [stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':') : 'absent';
     if(route.revision===revision && !route.pending)return;
-    const body = stat ? fileText(securePath(workspaceRoots(config), board)) : '';
+    const body = stat ? readDispatchBoard(config, board) : '';
     const messages = boardMentions(body, seat);
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -133,10 +132,8 @@ export function startBoardWatch(ctx, report = console.log, heartbeat = () => {},
     } catch (error) { failure = error.message; report({ error: failure }); }
     heartbeat(failure);
   };
-  for (const route of currentRoutes()) scan(route);
-  sendLearningNotices();
+  poll();
   const timer = setInterval(poll, 1000);
-  heartbeat('');
   return () => {
     stopped = true;
     clearInterval(timer);
