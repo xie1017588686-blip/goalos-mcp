@@ -26,6 +26,36 @@ async function firstSnapshot(url) {
   }
 }
 
+test('a duty outside the board preview opens its original line in the same task', async t => {
+  const ctx = createFixture(t).openContext();
+  ctx.config.workspaceView = true;
+  const dir = path.join(ctx.config.workspaceRoot, 'sample', 'docs', 'tasks', 'duty');
+  mkdirSync(dir, { recursive: true });
+  const anchor = '签收。制作前台、两排工位和玻璃会议室。';
+  const board = [
+    '2026-01-02T08:00:01Z · controller', '已通过 sample 派发工位“办公室” (wrk_office)。',
+    '2026-01-02T08:00:02Z · Codex（办公室，wrk_office）', anchor, '初次派发的补充说明',
+    'Unrelated background material.\n'.repeat(19000),
+  ].join('\n');
+  const file = path.join(dir, 'board.md');
+  writeFileSync(file, board);
+  const { server, url } = await createUiServer(ctx, { port: 0, readOnly: true });
+  t.after(() => server.close());
+
+  const endpoint = url + '/api/workspace/events?';
+  const overview = await firstSnapshot(endpoint + 'view=overview');
+  assert.equal(overview.item.activity.partial, true);
+  const duty = overview.item.collaboration.actors.find(actor => actor.name === '办公室')?.duty;
+  assert.deepEqual(duty, { text: '制作前台、两排工位和玻璃会议室', source: 'board.md', anchor });
+  const document = await firstSnapshot(endpoint + new URLSearchParams({
+    scope: overview.item.scope, document: duty.source, anchor: duty.anchor,
+  }));
+  assert.ok(document.text.includes(anchor));
+  assert.ok(document.text.includes('初次派发的补充说明'));
+  assert.ok(document.text.length < 13000);
+  assert.equal(readFileSync(file, 'utf8'), board);
+});
+
 test('workspace snapshot joins signed progress, follow-ups, artifacts and reviews without writing to the task', async t => {
   const ctx = createFixture(t).openContext();
   ctx.config.workspaceView = true;

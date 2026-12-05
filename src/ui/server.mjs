@@ -12,7 +12,7 @@ import { discoverWorkspace } from '../workspace.mjs';
 import { launchWatcher, watchHealth } from '../watch-service.mjs';
 import { readActivity } from '../task-activity.mjs';
 import { enrichWorkspaceProjects } from '../task-lifecycle.mjs';
-import { panelSnapshot, readCollaboration } from './collaboration-data.mjs';
+import { EVIDENCE_TEXT_LIMIT, panelSnapshot, readCollaboration } from './collaboration-data.mjs';
 import { collectLearningOverview, handleLearningWrite, LEARNING_WRITE_ROUTES, learningBadge } from './learning-api.mjs';
 import {
   blockedName, fail, files, fileText, invalidateProgress, projectProgress, securePath, streamFile,
@@ -236,6 +236,7 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
       if (ctx.config.workspaceView && pathname === '/api/workspace/events') {
         const scope = searchParams.get('scope');
         const document = searchParams.get('document');
+        const anchor = searchParams.get('anchor');
         const collectDisk = () => {
           const projects = enrichWorkspaceProjects(ctx, discoverWorkspace(ctx.config));
           const tasks = projects.flatMap(p => p.tasks);
@@ -243,8 +244,19 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
           setWatchedDirectory(task?.dir);
           const item = task ? taskInfo(task.scope) : null;
           if (item) item.collaboration = readCollaboration(ctx, item);
-          const text = document && item?.files && Object.hasOwn(item.files, document)
-            ? fileText(securePath([item.directory, ...workspaceRoots(ctx.config)], item.files[document])) : null;
+          let text = null;
+          if (document && item?.files && Object.hasOwn(item.files, document)) {
+            const file = securePath([item.directory, ...workspaceRoots(ctx.config)], item.files[document]);
+            if (anchor && lstatSync(file).size > TEXT_LIMIT) {
+              const original = fileText(file, EVIDENCE_TEXT_LIMIT, 'tail');
+              const found = original.lastIndexOf(anchor);
+              if (found >= 0) {
+                const start = Math.max(0, found - 6000);
+                const end = found + anchor.length + 6000;
+                text = (start ? '…\n' : '') + original.slice(start, end) + (end < original.length ? '\n…' : '');
+              } else text = original.slice(-TEXT_LIMIT);
+            } else text = fileText(file);
+          }
           return {
             projects, item: panelSnapshot(item, searchParams.get('view')), text, lang: ctx.config.lang, readOnly,
             learning: learningBadge(ctx, task?.scope), needsInit: Boolean(ctx.config.needsInit),
