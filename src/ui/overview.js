@@ -148,7 +148,8 @@ export function overviewView({ t, label, showDocument, showContext }) {
     for (const actor of actors.filter(a=>a.role !== 'controller' && match(a.id))) {
       const last = records.get(actor.recent) || records.get(actor.work);
       const assigned = (activity.outputs || []).filter(o=>o.seat===actor.id);
-      if (!actor.assignment && !last && !assigned.length) continue;
+      const selectedDuty = selected === actor.id && Object.hasOwn(actor, 'duty');
+      if (!actor.assignment && !last && !assigned.length && !actor.duty && !selectedDuty) continue;
       const line = fold('line-'+actor.id,'sw-box sw-line',false);
       const head = make('summary','sw-summary');
       const active = running.some(r=>r.seat===actor.id);
@@ -160,6 +161,13 @@ export function overviewView({ t, label, showDocument, showContext }) {
       for (const o of assigned) line.append(row(o.title || o.file,label(o.state),null,o.state==='accepted'?'done':'pending',item.files[o.file]?()=>showDocument(o.file):null));
       const card = make('section','sw-workline');
       card.append(line);
+      if (actor.duty) {
+        const duty = button(actor.duty.text,()=>source(actor.duty),'sw-evidence');
+        duty.title = t('查看职责原文','Open responsibility evidence');
+        card.append(duty);
+      } else if (Object.hasOwn(actor,'duty')) {
+        card.append(make('div','sw-now',t('职责待识别','Responsibility unverified')));
+      }
       const now = make('div','sw-now');
       now.append(actor.assignment ? chip(actor.id) : make('b','','Now'),make('span','',last ? eventSummary(last) : label(actor.runtime || 'recorded')));
       card.append(now); cards.push(card);

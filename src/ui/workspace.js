@@ -82,7 +82,7 @@ const controls = activityControls({
   },
 });
 
-function open(scope, doc) {
+function open(scope, doc, anchor) {
   stream?.close();
   selectedScope = scope;
   selectedFile = doc;
@@ -91,6 +91,7 @@ function open(scope, doc) {
   query.set('view', subscriptionView);
   if (scope) query.set('scope', scope);
   if (doc) query.set('document', doc);
+  if (doc && anchor) query.set('anchor', anchor);
   const source = stream = new EventSource('/api/workspace/events?' + query);
   source.onerror = () => {
     if (stream !== source) return;
@@ -131,12 +132,12 @@ function showPane(next, doc, anchor) {
     const files = Object.keys(item.files);
     const file = doc ?? (files.includes(selectedFile) ? selectedFile : processName(item) ?? boardName(item) ?? files[0]);
     if (file && file !== selectedFile) {
-      open(item.scope, file);
+      open(item.scope, file, documentAnchor);
       el('body').textContent = '';
     }
   }
   if (selectedScope && subscriptionView !== payloadView()) {
-    open(selectedScope, next === 'docs' ? selectedFile : undefined);
+    open(selectedScope, next === 'docs' ? selectedFile : undefined, documentAnchor);
     return;
   }
   render();

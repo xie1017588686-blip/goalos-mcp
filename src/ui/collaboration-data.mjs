@@ -4,8 +4,10 @@ import { collaboration, referencedFiles } from '../collaboration.mjs';
 import { overviewGoal } from '../task-overview.mjs';
 import { matchLayoutFile, workspaceRoots } from '../config.mjs';
 import { fileText, securePath } from './fs-api.mjs';
+import { seatDuties } from '../seat-duties.mjs';
 
 const processLimit = 131072;
+export const EVIDENCE_TEXT_LIMIT = 4 * 1024 * 1024;
 const nestedMarkdown = /^[\p{L}\p{N}_ -][\p{L}\p{N}_. -]*(?:\/[\p{L}\p{N}_ -][\p{L}\p{N}_. -]*)+\.md$/iu;
 
 // The overview and graph subscribe to projections. History and original documents are opened on demand.
@@ -34,8 +36,17 @@ export function readCollaboration(ctx, item) {
   const board = known(item.board_file) ?? matchLayoutFile(ctx.config, 'board', names);
   const original = process && securePath(workspaceRoots(ctx.config), item.files[process]);
   const processText = original ? fileText(original, processLimit, 'tail') : '';
+  const boardText = item.board_partial && board
+    ? fileText(securePath([item.directory], item.files[board]), EVIDENCE_TEXT_LIMIT, 'tail') : (item.board ?? '');
   // A note can link an original below this task. Neither a URL nor traversal grants a new read.
-  for (const name of referencedFiles(item.board + '\n' + processText).filter(file => nestedMarkdown.test(file)).slice(-60)) {
+  const nested = referencedFiles((item.board ?? '') + '\n' + processText).filter(file => nestedMarkdown.test(file));
+  const briefRefs = item.board_partial ? referencedFiles(boardText + '\n' + processText).filter(file => nestedMarkdown.test(file)) : nested;
+  const nestedBriefs = new Set(briefRefs.filter(name => /(?:^|\/)(?:取证)?任务书\.md$/u.test(name)));
+  for (const dir of new Set(briefRefs.map(name => path.posix.dirname(name)))) {
+    nestedBriefs.add(dir + '/任务书.md');
+    nestedBriefs.add(dir + '/取证任务书.md');
+  }
+  for (const name of new Set([...nested.slice(-60), ...nestedBriefs])) {
     try {
       const file = securePath([item.directory], path.resolve(item.directory, name));
       if (lstatSync(file).isFile()) item.files[name] = file;
@@ -49,8 +60,15 @@ export function readCollaboration(ctx, item) {
   const claims = ctx.db.prepare("SELECT sender, text, created_at FROM board_messages WHERE scope=? AND kind='controller_claim' ORDER BY seq").all(item.scope)
     .map(row => ({time:row.created_at, name:item.workers.find(worker => worker.worker_id === row.sender)?.name ??
       row.text.match(/^(?:Controller claimed by (.+?) \(|(.+?)（)/u)?.slice(1).find(Boolean)}));
-  return collaboration(item, processText, { board, process, claims,
+  const mainBrief = known(item.brief_file) ?? matchLayoutFile(ctx.config, 'brief', names);
+  const briefs = [...new Set([mainBrief, ...nestedBriefs])]
+    .filter(name => name && known(name)).map(name => ({
+      file: name, text: fileText(securePath([item.directory], item.files[name]), processLimit, 'head'),
+    }));
+  const replyRuns = new Map(followups.map(run => [run.worker_id, run]));
+  const duties = seatDuties({ source: board, board: boardText, workers: item.workers ?? [], briefs, claims, replyRuns });
+  return collaboration(item, processText, { board, process, claims, duties,
     partial: item.board_partial || !!(original && lstatSync(original).size > processLimit),
     goal: goal && { ...goal, source: source.source } },
-  new Map(followups.map(run => [run.worker_id, run])));
+  replyRuns);
 }

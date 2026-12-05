@@ -30,7 +30,7 @@ function appendNote(target,sender,body, { createdAt = new Date().toISOString(), 
 
 const postMarker = /^<!-- goalos:post ([A-Za-z0-9_-]+) -->$/;
 
-function diskBoardPosts(lines) {
+export function diskBoardPosts(lines) {
   const posts = new Map();
   for (const [index, line] of lines.entries()) {
     const marker = line.match(postMarker);

@@ -88,11 +88,13 @@ export function collaboration(item, processText, sources, followupRuns = new Map
         id, name: id, role: id === 'Owner' ? 'owner' : (controller ? id === controller : member?.controller || controllerName || /^(controller|主控)$/i.test(name)) ? 'controller' : 'seat',
         runtime: member?.state ?? null, model: member?.model ?? null,
         workerId: workers.find(job => job.name === id)?.worker_id ?? null, assignment: member?.assignment ?? null, recent: null, work: null,
+        ...(sources.duties?.has(id) ? { duty: sources.duties.get(id) } : {}),
       });
     }
     return id;
   }
   members.forEach(member => actor(member.name));
+  sources.duties?.forEach((_, name) => actor(name));
   const seen = new Map();
   function event(row, source, kind, author, recipients = [], workerId) {
     const full = row.text.trim();
