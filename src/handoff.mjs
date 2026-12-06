@@ -10,6 +10,7 @@ import { selectInjectedLearnings } from './learning.mjs';
 import { controllerBrief, resolveRoleSkills } from './skills.mjs';
 import { ensureTaskActiveOnClaim, getTaskLifecycle } from './task-lifecycle.mjs';
 import { uninitializedGuidance } from './workspace-init.mjs';
+import { readStatusNotices } from './status-notices.mjs';
 import { bindControllerReturnHost, requestChatBinding } from './worker-returns.mjs';
 
 function projectRuleStatus(project) {
@@ -47,6 +48,8 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
         const byWorker = new Map(seats.map(row => [row.worker_id, row.seat]));
         for (const worker of item.workers) worker.name = byWorker.get(worker.worker_id) ?? worker.name;
       }
+      const notices = readStatusNotices(ctx, item.scope);
+      if (notices.length) item.status_notices = notices;
       item.active_workers = item.workers.filter(w => ['running', 'queued'].includes(w.status));
       item.return_receipts = readReturnReceipts(ctx, { scope: item.scope }, item).receipts;
       item.controller = ctx.db.prepare('SELECT controller_id, engine, claimed_at FROM controllers WHERE scope=?').get(item.scope) ?? null;

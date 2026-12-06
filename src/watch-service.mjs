@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startBoardWatch } from './board-watch.mjs';
 import { startHubTransport } from './github-messaging.mjs';
+import { startStatusNoticeConsumer } from './status-notices.mjs';
 
 function alive(pid) {
   if (!pid) return false;
@@ -52,7 +53,9 @@ export function serveWatcher(ctx) {
     ctx.db.prepare('DELETE FROM watch_service WHERE token=?').run(token);ctx.close();throw error;
   }
   const stopHub=startHubTransport(ctx,owns,e=>console.error(JSON.stringify(e)));
+  const stopNotices = startStatusNoticeConsumer(ctx, owns, event => console.error(JSON.stringify(event)));
   const shutdown=()=>{
+    stopNotices();
     stopHub();
     clearInterval(guard);stop();
     ctx.db.prepare('DELETE FROM watch_service WHERE token=?').run(token);

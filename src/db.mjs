@@ -189,6 +189,22 @@ CREATE TABLE IF NOT EXISTS learning_notice_delivery (
   attempted_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS status_notice_feeds (
+  channel TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  feed_id TEXT NOT NULL,
+  cursor INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS status_notices (
+  channel TEXT NOT NULL REFERENCES status_notice_feeds(channel),
+  event_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY(channel,event_id),
+  UNIQUE(channel,seq)
+);
+
 CREATE TABLE IF NOT EXISTS task_meta (
   scope TEXT PRIMARY KEY,
   state TEXT NOT NULL DEFAULT 'active',
