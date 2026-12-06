@@ -1,5 +1,7 @@
 # Optional GitHub receipt transport
 
+For the isolated PR status notification pilot, see [PR status notices](status-notices.md).
+
 This transport is **opt-in**: if neither `github-messaging.json` nor `github-review.json` exists beside your active `config.json` (typically `~/.goalos/`), the local watcher stays completely offline for GitHub.
 
 ## Quick setup (bring your own GitHub repository)

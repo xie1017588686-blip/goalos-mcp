@@ -445,7 +445,7 @@ export async function runMcpServer(ctx, { controllerMode = false, workerProof, i
         protocolVersion: '2025-06-18',
         capabilities: { tools: {} },
         ...(controllerMode && !worker ? {instructions: 'When assigned as controller, use handoff then claim_controller and follow the returned controller_brief before dispatch.'} : {}),
-        serverInfo: { name: 'goalos-mcp', version: '0.5.4' },
+        serverInfo: { name: 'goalos-mcp', version: '0.5.5' },
       };
     } else if (method === 'ping') {
       reply.result = {};
