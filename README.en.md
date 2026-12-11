@@ -23,6 +23,8 @@ Directory conventions (`layout.taskDirs`, `layout.files`, `layout.ignoreDirs`), 
 
 The browser workbench includes a **Learnings** tab with live toggles (auto closed-loop learning, optional background idle delta scan, engine selection, and one-click manual review), a pending-review queue, verified lessons library, and recent run logs. Background learning runs asynchronously and surfaces candidates to the controller for non-interrupting user confirmation before activating by scope (`task` / `project` / `common`). [Controller skill](skills/goalos-controller/SKILL.md) · [Executor skill](skills/goalos-executor/SKILL.md) · [Verifier skill](skills/goalos-verifier/SKILL.md) · [Workbench skill](skills/goalos-workbench/SKILL.md)
 
+[Contextual lesson selection and offline replay](docs/lesson-replay.md) (Chinese). Back up the runtime before opening an old database. The scope-key migration changes the write contract. Set `autoLearn.maxInject` to 0 to disable automatic inclusion.
+
 Register this command with your MCP client, replacing the executable path with the actual absolute path:
 
 ```json

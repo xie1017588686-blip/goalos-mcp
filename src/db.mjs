@@ -2,6 +2,29 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureRuntimeLayout, loadConfig } from './config.mjs';
 
+const LEARNING_SCHEMA = `
+CREATE TABLE IF NOT EXISTS learnings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  role TEXT NOT NULL,
+  pattern TEXT NOT NULL,
+  when_it_happens TEXT NOT NULL,
+  bad_example TEXT NOT NULL,
+  good_example TEXT NOT NULL,
+  check_how TEXT NOT NULL,
+  scope_limit TEXT NOT NULL,
+  evidence_path TEXT NOT NULL,
+  verified_status TEXT NOT NULL DEFAULT 'unverified',
+  hit_count INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  scope_level TEXT NOT NULL DEFAULT 'project',
+  task_scope TEXT NOT NULL DEFAULT '',
+  project_name TEXT NOT NULL DEFAULT '',
+  UNIQUE(project, role, pattern, scope_level, task_scope)
+);
+CREATE INDEX IF NOT EXISTS idx_learnings_project ON learnings(project, role, updated_at DESC);
+`;
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS board_route_init (scope TEXT, seat TEXT, PRIMARY KEY(scope,seat));
 CREATE TABLE IF NOT EXISTS board_delivery (scope TEXT, seat TEXT, hash TEXT, state TEXT, worker_id TEXT,
@@ -67,6 +90,7 @@ CREATE TABLE IF NOT EXISTS workers (
   pid INTEGER,
   log_path TEXT NOT NULL,
   prompt_preview TEXT NOT NULL DEFAULT '',
+  prompt_lessons TEXT,
   exit_code INTEGER,
   error_message TEXT,
   started_at TEXT NOT NULL,
@@ -106,26 +130,7 @@ CREATE TABLE IF NOT EXISTS worker_notice_targets (
 );
 CREATE INDEX IF NOT EXISTS idx_worker_returns_worker ON worker_returns(worker_id, created_at);
 
-CREATE TABLE IF NOT EXISTS learnings (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  project TEXT NOT NULL,
-  role TEXT NOT NULL,
-  pattern TEXT NOT NULL,
-  when_it_happens TEXT NOT NULL,
-  bad_example TEXT NOT NULL,
-  good_example TEXT NOT NULL,
-  check_how TEXT NOT NULL,
-  scope_limit TEXT NOT NULL,
-  evidence_path TEXT NOT NULL,
-  verified_status TEXT NOT NULL DEFAULT 'unverified',
-  hit_count INTEGER NOT NULL DEFAULT 1,
-  updated_at TEXT NOT NULL,
-  scope_level TEXT NOT NULL DEFAULT 'project',
-  task_scope TEXT NOT NULL DEFAULT '',
-  project_name TEXT NOT NULL DEFAULT '',
-  UNIQUE(project, role, pattern)
-);
-CREATE INDEX IF NOT EXISTS idx_learnings_project ON learnings(project, role, updated_at DESC);
+${LEARNING_SCHEMA}
 
 CREATE TABLE IF NOT EXISTS learning_cursors (
   scope TEXT PRIMARY KEY,
@@ -214,7 +219,29 @@ CREATE TABLE IF NOT EXISTS task_meta (
 );
 `;
 
+function needsScopeKey(db) {
+  const unique = db.prepare("SELECT name FROM pragma_index_list('learnings') WHERE origin='u'").all();
+  return unique.some(index => db.prepare('SELECT name FROM pragma_index_info(?) ORDER BY seqno')
+    .all(index.name).map(col => col.name).join(',') === 'project,role,pattern');
+}
+
 function migrateLearningsTable(db) {
+  if (!needsScopeKey(db) && db.prepare("SELECT 1 FROM pragma_table_info('workers') WHERE name='prompt_lessons'").get()) return;
+  // Serialize first startup by the board watcher and MCP. SQLite cannot drop a UNIQUE constraint in place.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (needsScopeKey(db)) rebuildLearnings(db);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('workers') WHERE name='prompt_lessons'").get()) {
+      db.exec('ALTER TABLE workers ADD COLUMN prompt_lessons TEXT');
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function rebuildLearnings(db) {
   const cols = new Set(db.prepare('PRAGMA table_info(learnings)').all().map(c => c.name));
   if (!cols.has('scope_level')) {
     db.exec("ALTER TABLE learnings ADD COLUMN scope_level TEXT NOT NULL DEFAULT 'project'");
@@ -226,6 +253,15 @@ function migrateLearningsTable(db) {
   if (!cols.has('project_name')) {
     db.exec("ALTER TABLE learnings ADD COLUMN project_name TEXT NOT NULL DEFAULT ''");
   }
+  db.exec('ALTER TABLE learnings RENAME TO learnings_legacy; DROP INDEX IF EXISTS idx_learnings_project');
+  db.exec(LEARNING_SCHEMA);
+  const fields = db.prepare('PRAGMA table_info(learnings)').all().map(c => c.name);
+  if (db.prepare('PRAGMA table_info(learnings_legacy)').all().length !== fields.length) {
+    throw new Error('Unexpected legacy learning columns; migration rolled back.');
+  }
+  const names = fields.join(', ');
+  db.exec(`INSERT INTO learnings (${names}) SELECT ${names} FROM learnings_legacy;
+    DROP TABLE learnings_legacy`);
 }
 
 function migrateLearningNoticeTable(db) {
@@ -238,13 +274,18 @@ export function openDb(config) {
   ensureRuntimeLayout(config);
   const dbPath = path.join(config.runtimeRoot, 'state', 'workbench.sqlite');
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA busy_timeout = 5000;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(SCHEMA_SQL);
-  migrateLearningsTable(db);
-  migrateLearningNoticeTable(db);
-  return db;
+  try {
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA busy_timeout = 5000;');
+    db.exec('PRAGMA foreign_keys = ON;');
+    db.exec(SCHEMA_SQL);
+    migrateLearningsTable(db);
+    migrateLearningNoticeTable(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 export function createContext(explicitConfigPath) {

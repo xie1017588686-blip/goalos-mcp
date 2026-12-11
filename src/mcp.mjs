@@ -250,7 +250,7 @@ const CONTROLLER_TOOLS = [
   },
   {
     name: 'learning_record',
-    description: 'Record or merge (upsert by project+role+pattern) a concise 6-field positive/negative lesson learned.',
+    description: 'Record or merge (upsert by scope level, project, task, role and pattern) a concise 6-field positive/negative lesson learned.',
     inputSchema: {
       type: 'object',
       properties: {

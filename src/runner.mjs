@@ -64,12 +64,12 @@ function formatInjectedLessons(lessons, en) {
     return level === 'common' ? '通用' : level === 'task' ? '本任务' : '本项目';
   };
   return lessons.map(item => en
-    ? `- [${scopeLabel(item)}] ${item.pattern}: Do: ${item.good_example} | Avoid: ${item.bad_example} | Check: ${item.check_how}`
-    : `- 【${scopeLabel(item)}】${item.pattern}：建议：${item.good_example}｜避免：${item.bad_example}｜自检：${item.check_how}`
+    ? `- [${scopeLabel(item)}] ${item.pattern}: When: ${item.when_it_happens} | Limits: ${item.scope_limit} | Consider: ${item.good_example} | Avoid: ${item.bad_example} | Check: ${item.check_how}`
+    : `- 【${scopeLabel(item)}】${item.pattern}｜触发：${item.when_it_happens}｜限制：${item.scope_limit}｜建议：${item.good_example}｜避免：${item.bad_example}｜自检：${item.check_how}`
   ).join('\n');
 }
 
-function buildWorkerPrompt(ctx, project, role, taskPrompt, allowedCwd, en, { scope, task } = {}) {
+function buildWorkerPrompt(ctx, project, role, taskPrompt, allowedCwd, en, { task, lessons }) {
   const sections = en ? [
     '[GoalOS Isolated Worker Assignment]',
     `Project: ${task?.project ?? project.id} | Role: ${role} | Allowed Working Directory: ${allowedCwd}`,
@@ -103,11 +103,10 @@ function buildWorkerPrompt(ctx, project, role, taskPrompt, allowedCwd, en, { sco
     }
   }
 
-  const lessons = scope ? selectInjectedLearnings(ctx, { scope, role }) : [];
   if (lessons.length > 0) {
     sections.push(en
-      ? `--- Verified Lessons ---\n${formatInjectedLessons(lessons, true)}\n--- End Verified Lessons ---`
-      : `--- 已确认经验 ---\n${formatInjectedLessons(lessons, false)}\n--- 已确认经验结束 ---`);
+      ? `--- Verified Lessons ---\nUse only if applicable. Current requirements take priority.\n${formatInjectedLessons(lessons, true)}\n--- End Verified Lessons ---`
+      : `--- 已确认经验 ---\n仅在条件符合时参考，以本轮要求为准。\n${formatInjectedLessons(lessons, false)}\n--- 已确认经验结束 ---`);
   }
 
   sections.push(`--- ${en ? 'Task' : '任务'} ---\n${taskPrompt.trim()}`);
@@ -391,7 +390,10 @@ export function dispatchWorker(ctx, {
   const submitRule = en
     ? `\nFor the actual final submission, use GoalOS board_post with scope "${scope}", kind "submission", your signed Markdown, and artifact_path relative to the task (if any). This writes the original board. Use kind "note" for progress or replies. If unavailable, use the original board and mark the submission as a manual return.`
     : `\n实际交稿请用 GoalOS board_post，scope 为 "${scope}"，kind 为 "submission"，text 为署名 Markdown，有原件时 artifact_path 填任务内相对路径。该调用写入同一张原留言板。进度及答复用 kind "note"。工具不可用时写回原板并注明手工回传。`;
-  const fullPrompt = buildWorkerPrompt(ctx, project, role, task ? recordRule+replyRule+submitRule+'\n\n'+prompt : prompt, targetCwd, en, { scope, task });
+  // Match the assignment alone, before adding standard board and submission instructions.
+  const lessons = selectInjectedLearnings(ctx, { scope, role, text: prompt });
+  const promptLessons = JSON.stringify(lessons.map(({ id, updated_at }) => ({ id, updated_at })));
+  const fullPrompt = buildWorkerPrompt(ctx, project, role, task ? recordRule+replyRule+submitRule+'\n\n'+prompt : prompt, targetCwd, en, { lessons, task });
   const startedAt = new Date().toISOString();
   const lockKey = gpu_lock ? String(gpu_lock) : null;
 
@@ -400,9 +402,9 @@ export function dispatchWorker(ctx, {
   );
 
   const insertWorker = () => ctx.db.prepare(
-    `INSERT INTO workers (worker_id, scope, name, engine, cwd, session_id, gpu_lock, status, log_path, prompt_preview, started_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(workerId, scope, cleanName, engine, targetCwd, resumeSessionId, lockKey, lockBusy ? 'queued' : 'running', logPath, prompt.trim().slice(0, 160), startedAt);
+    `INSERT INTO workers (worker_id, scope, name, engine, cwd, session_id, gpu_lock, status, log_path, prompt_preview, started_at, prompt_lessons)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(workerId, scope, cleanName, engine, targetCwd, resumeSessionId, lockKey, lockBusy ? 'queued' : 'running', logPath, prompt.trim().slice(0, 160), startedAt, promptLessons);
   let returnProof;
   if (sourceBoard) {
     ctx.db.exec('BEGIN IMMEDIATE');

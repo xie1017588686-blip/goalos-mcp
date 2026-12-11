@@ -55,7 +55,15 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
       item.controller = ctx.db.prepare('SELECT controller_id, engine, claimed_at FROM controllers WHERE scope=?').get(item.scope) ?? null;
       const selected = item.workers.find(worker => worker.worker_id === item.controller?.controller_id);
       if (selected) item.controller.seat = selected.name;
-      item.learnings = selectInjectedLearnings(ctx, { scope: item.scope, role: 'all', limit: 12 });
+      let brief = '';
+      if (item.brief_file && ctx.config.autoLearn.maxInject > 0) {
+        try {
+          brief = fileText(securePath(workspaceRoots(ctx.config), item.files[item.brief_file]), 8192, 'head');
+        } catch { /* An unreadable brief must not prevent takeover. */ }
+      }
+      item.learnings = selectInjectedLearnings(ctx, {
+        scope: item.scope, role: 'all', text: [item.task, brief].join(' '), limit: 12,
+      });
       item.learning_state = getLearningStatus(ctx, item.scope);
       item.lifecycle = getTaskLifecycle(ctx, item.scope);
       if (ctx.localLeases?.has(item.scope)) {

@@ -2,6 +2,7 @@ import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { ensureRuntimeLayout, validateScope } from './config.mjs';
+import { rankLessons } from './lesson-ranking.mjs';
 import { discoverWorkspace, diskProjectId, resolveScopeTarget } from './workspace.mjs';
 
 const VALID_ROLES = new Set(['controller', 'executor', 'verifier', 'all']);
@@ -35,7 +36,7 @@ function isKnownProject(config, projectId) {
 export function writeLearningSnapshot(ctx, project) {
   ensureRuntimeLayout(ctx.config);
   const rows = ctx.db.prepare(
-    `SELECT project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
+    `SELECT project, scope_level, task_scope, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
      FROM learnings WHERE project = ? ORDER BY updated_at DESC`
   ).all(project);
 
@@ -118,12 +119,12 @@ export function recordLearning(ctx, {
   };
   const updatedAt = new Date().toISOString();
 
-  ctx.db.prepare(
+  const row = ctx.db.prepare(
     `INSERT INTO learnings (
        project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path,
        verified_status, hit_count, updated_at, scope_level, task_scope, project_name
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
-     ON CONFLICT(project, role, pattern) DO UPDATE SET
+     ON CONFLICT(project, role, pattern, scope_level, task_scope) DO UPDATE SET
        when_it_happens = excluded.when_it_happens,
        bad_example = excluded.bad_example,
        good_example = excluded.good_example,
@@ -135,8 +136,8 @@ export function recordLearning(ctx, {
        task_scope = excluded.task_scope,
        project_name = CASE WHEN excluded.project_name != '' THEN excluded.project_name ELSE learnings.project_name END,
        hit_count = learnings.hit_count + 1,
-       updated_at = excluded.updated_at`
-  ).run(
+       updated_at = excluded.updated_at RETURNING *`
+  ).get(
     resolvedProject,
     role,
     fields.pattern,
@@ -153,10 +154,6 @@ export function recordLearning(ctx, {
     projectName
   );
 
-  const row = ctx.db.prepare(
-    'SELECT * FROM learnings WHERE project = ? AND role = ? AND pattern = ?'
-  ).get(resolvedProject, role, fields.pattern);
-
   const snapshotPath = writeLearningSnapshot(ctx, resolvedProject);
   return {
     status: 'recorded',
@@ -166,7 +163,11 @@ export function recordLearning(ctx, {
   };
 }
 
-export function queryLearning(ctx, {
+export function queryLearning(ctx, options) {
+  return readLessons(ctx, options);
+}
+
+function readLessons(ctx, {
   scope,
   project,
   role,
@@ -177,7 +178,7 @@ export function queryLearning(ctx, {
   include_all_tasks = false,
   include_meta = false,
   limit = 10,
-} = {}) {
+} = {}, candidates = false) {
   let targetProject = project ? String(project).trim() : null;
   let exactTaskScope = null;
   if (scope) {
@@ -232,6 +233,11 @@ export function queryLearning(ctx, {
     ? 'id, project, project_name, scope_level, task_scope, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at'
     : 'project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at';
 
+  // Apply scope and approval before ranking. A popular unrelated row must not
+  // evict a relevant candidate before its trigger has even been examined.
+  if (candidates) {
+    return ctx.db.prepare(`SELECT ${columns} FROM learnings ${where}`).iterate(...params);
+  }
   const items = ctx.db.prepare(
     `SELECT ${columns}
      FROM learnings ${where}
@@ -248,23 +254,11 @@ export function queryLearning(ctx, {
   };
 }
 
-export function selectInjectedLearnings(ctx, { scope, role = 'executor', limit } = {}) {
-  const max = Number.isInteger(limit) ? limit : (ctx.config.autoLearn?.maxInject ?? 8);
-  if (max <= 0) return [];
-  try {
-    const res = queryLearning(ctx, {
-      scope,
-      role,
-      include_common: true,
-      verified_only: true,
-      include_deprecated: false,
-      include_meta: true,
-      limit: max,
-    });
-    return res.items;
-  } catch {
-    return [];
-  }
+export function selectInjectedLearnings(ctx, { scope, role = 'executor', text, limit } = {}) {
+  const max = Math.min(ctx.config.autoLearn?.maxInject ?? 8, limit ?? 20);
+  if (!scope || !text?.trim() || max <= 0) return [];
+  const rows = readLessons(ctx, { scope, role, verified_only: true, include_meta: true }, true);
+  return rankLessons(rows, text, max);
 }
 
 export function updateLearningEntry(ctx, { id, verified_status, scope_level, scope }) {

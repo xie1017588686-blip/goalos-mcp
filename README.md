@@ -23,6 +23,8 @@ node --experimental-sqlite bin/goalos-mcp.mjs new-task 示例项目 新任务 --
 
 看板内置 **「经验」** 标签页，实时展示后台学习运行状态、待确认经验草案、已生效经验库与可视化配置开关（自动闭环学习、后台空闲增量扫盘、学习引擎切换与一键立即复盘）。自动学习在后台提炼草案。Owner 在聊天或看板确认采纳及生效范围后，经验才会用于后续工作。[主控技能](skills/goalos-controller/SKILL.md) · [执行技能](skills/goalos-executor/SKILL.md) · [核验技能](skills/goalos-verifier/SKILL.md) · [工作台技能](skills/goalos-workbench/SKILL.md)
 
+[经验自动加载与离线回放](docs/lesson-replay.md)说明了按任务匹配、关闭注入、旧库升级及新旧版本对比。
+
 在 MCP 客户端登记以下命令，把示例路径换成实际检出位置：
 
 ```json

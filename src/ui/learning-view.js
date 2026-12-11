@@ -2,6 +2,7 @@ const make = (tag, cls = '', text = '') => Object.assign(document.createElement(
 
 const copy = {
   zh: {
+    recorded: n => `记录 ${n} 次`,
     title: '经验与自动学习',
     running: '后台学习运行中',
     idle: '学习空闲',
@@ -70,6 +71,7 @@ const copy = {
     initDone: '工作区已初始化，正在刷新…',
   },
   en: {
+    recorded: n => `Recorded ${n} times`,
     title: 'Learnings & Auto-Learning',
     running: 'Learning running',
     idle: 'Idle',
@@ -513,7 +515,7 @@ export function learningView(container, { openDocument, onWorkspaceInitialized }
         make('span', 'lrn-badge lrn-badge-scope', t.scopes[item.scope_level] ?? item.scope_level),
         make('span', 'lrn-badge', item.project_label || item.project),
         make('span', 'lrn-badge', t.roles[item.role] ?? item.role),
-        make('span', 'lrn-badge', `×${item.hit_count}`),
+        make('span', 'lrn-badge', t.recorded(item.hit_count)),
       );
       top.append(titleBox, tags);
       card.append(top, renderFields(item, t, false));

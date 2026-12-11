@@ -205,7 +205,7 @@ function buildLearnerPrompt(ctx, delta, triggerSource) {
     'You are the GoalOS Read-Only Post-Round Learning Analyst.',
     'STRICT RULES:',
     '1. DO NOT modify any file, run destructive commands, or dispatch workers. Read-only analysis only.',
-    '2. Focus on REAL reusable lessons: silent partial completion, wrong assumptions, human corrections, missed verification checks, regressions, or workflow pitfalls.',
+    '2. Focus on REAL reusable lessons: silent partial completion, wrong assumptions, human corrections, missed verification checks, regressions, or workflow pitfalls. Also consider a demonstrated improvement or an obsolete workaround. A repeated assertion is not independent evidence.',
     '3. If the round went smoothly with NO genuinely reusable lesson worth asking the human to review, you MUST return {"outcome":"no_new_lesson","summary":"...","candidates":[]}. NEVER invent filler or duplicate existing lessons.',
     '4. Output ONLY one valid JSON object matching this exact schema (max 3 candidates):',
     JSON.stringify({
@@ -216,11 +216,11 @@ function buildLearnerPrompt(ctx, delta, triggerSource) {
         role: 'controller | executor | verifier | all',
         pattern: 'Short concrete pattern title',
         rationale: 'One sentence explaining what pitfall this prevents or improves',
-        when_it_happens: 'Triggering situation',
+        when_it_happens: 'Concrete triggering situation with searchable domain terms from the actual task',
         bad_example: 'What went wrong or should be avoided',
         good_example: 'Concrete recommended practice',
         check_how: 'How to verify compliance before claiming done',
-        scope_limit: 'Boundary conditions where this applies',
+        scope_limit: 'Boundary conditions, exceptions and when to ignore this advice',
         evidence_path: 'Real local file path supporting this lesson',
       }],
     }, null, 2),
@@ -569,7 +569,7 @@ function persistLearningResult(db, scope, target, runId, parsed, finishedAt, cur
   let inserted = 0;
   if (parsed.candidates.length > 0) {
     const checkDup = db.prepare(
-      "SELECT 1 FROM learning_candidates WHERE scope = ? AND pattern = ? AND status = 'pending_review'"
+      "SELECT 1 FROM learning_candidates WHERE scope = ? AND pattern = ? AND role = ? AND suggested_scope = ? AND status = 'pending_review'"
     );
     const insertCand = db.prepare(
       `INSERT INTO learning_candidates (
@@ -580,7 +580,7 @@ function persistLearningResult(db, scope, target, runId, parsed, finishedAt, cur
     );
     const enqueueNotice = db.prepare('INSERT INTO learning_notice_delivery (candidate_id) VALUES (?)');
     for (const cand of parsed.candidates) {
-      if (checkDup.get(scope, cand.pattern)) continue;
+      if (checkDup.get(scope, cand.pattern, cand.role, cand.suggested_scope)) continue;
       const candId = `cand_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       insertCand.run(
         candId, runId, scope, target.projectId, target.projectName, target.taskName,
