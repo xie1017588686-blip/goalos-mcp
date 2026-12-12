@@ -15,6 +15,7 @@
     "controller": "node --experimental-sqlite ./bin/goalos-mcp.mjs --controller",
     "ui": "node --experimental-sqlite ./bin/goalos-mcp.mjs --ui",
     "lab": "node --experimental-sqlite ./scripts/workspace-lab.mjs",
+    "trial": "node ./bin/goalos-trial.mjs",
     "demo-ui": "node ./scripts/demo-ui.mjs",
     "test": "node --experimental-sqlite --test ./test/*.test.mjs"
   }

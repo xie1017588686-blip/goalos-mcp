@@ -4,6 +4,8 @@
 
 A local Markdown workbench for MCP clients and human readers. Workers acknowledge assignments and submit files on the original board. The overview links each delivery to its receipts and review. The collaboration graph follows actual addressed messages.
 
+For a fresh first attempt, use the separate [delivery trial](docs/trial.md). Only the source export and original goal are provided. No controller, lesson history or workspace settings are loaded.
+
 ## Controller handoff
 
 **1.0 draft**　Use `workspace_map` for discovery, `handoff` for current work and outstanding evidence, `source_read` for originals and `skill_read` for optional methods. `record_decision` keeps versioned assessments separate from validated deliveries. Use `delivery_update` to switch a reviewed set together. [Operations and evaluation guide (Chinese)](docs/integrated-handoff.md).
