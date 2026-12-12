@@ -26,6 +26,63 @@ function eventTime(entry) {
   return time;
 }
 
+function goalText(text) {
+  return clean(text || '').replace(/^(?:-\s*)?(?:当前目标|阶段决策(?:[（(][^）)]*[）)])?|目标|(?:current )?goal)\s*[：:｜|]\s*/iu,'')
+    .replace(/\s+/g,' ').replace(/[。.!！]+$/u,'');
+}
+
+function appendHandoff(goal, item, { t, fold, source }) {
+  const current = item.collaboration.overview.goal;
+  const { brief, assignment, decisions = [], reviews = [], partial } = item.continuity ?? {};
+  const links = make('div','sw-goal-links');
+  for (const file of new Set([current?.source, brief?.source])) {
+    if (!file || !Object.hasOwn(item.files,file)) continue;
+    const link = button(file,()=>source({source:file}),'sw-evidence');
+    const title = file === brief?.source ? t('查看原任务书','Open original brief') : t('查看目标原文','Open goal source');
+    link.title = title;
+    link.setAttribute('aria-label',title+' · '+file);
+    links.append(link);
+  }
+  if (partial) links.append(make('small','',t('记录不全，请核对原件','Partial history · check originals')));
+  if (links.children.length) goal.append(links);
+
+  function note(entry, caption, hint) {
+    const row = button('',()=>source(entry),'sw-note');
+    const label = make('span','sw-note-label',caption);
+    if (hint) label.append(make('small','',hint));
+    row.title = t('查看原文','Open source')+' · '+entry.source;
+    row.append(label,make('span','sw-note-copy',clean(entry.text)+(entry.partial?'…':'')));
+    return row;
+  }
+  const known = entry => entry?.text && Object.hasOwn(item.files,entry.source);
+  const repeated = new Set([goalText(current?.title),goalText(current?.description)]);
+  const changes = decisions.filter(entry=>known(entry) && !repeated.has(goalText(entry.text)));
+  const feedback = reviews.filter(known);
+  const decision = entry => note(entry,t('变更与留言','Changes and notes'));
+  const review = entry => note(entry,t('以往反馈','Past feedback'),t('可能已修正','May be resolved'));
+  if (known(assignment)) goal.append(note(assignment,t('最早定向留言','First addressed note')));
+  if (changes.length) goal.append(decision(changes[0]));
+  if (feedback.length) goal.append(review(feedback[0]));
+  const older = [...changes.slice(1).map(decision), ...feedback.slice(1).map(review)];
+  if (older.length) {
+    const history = fold('handoff','sw-reference',false);
+    history.append(make('summary','sw-summary',t('更早的记录','Earlier notes')+' · '+older.length),...older);
+    goal.append(history);
+  }
+  const rules = (item.controller_rules ?? []).filter(rule=>rule.tier==='project' && rule.text);
+  if (rules.length) {
+    const box = fold('rules','sw-reference',false);
+    box.append(make('summary','sw-summary',t('项目规则','Project rules')+' · '+rules.length));
+    for (const rule of rules) {
+      const copy = make('div','sw-rule');
+      if (rule.label) copy.append(make('small','',rule.label));
+      copy.append(make('div','',rule.text+(rule.truncated?'…':'')));
+      box.append(copy);
+    }
+    goal.append(box);
+  }
+}
+
 
 export function overviewView({ t, label, showDocument, showContext }) {
   let scope, selected = '';
@@ -84,9 +141,7 @@ export function overviewView({ t, label, showDocument, showContext }) {
       const desc = (at < 0 ? description : description.slice(at + ov.goal.title.length)).replace(/^[\s，：:。—]+/u,'');
       if (desc) { const copy = make('p','',desc); copy.title = desc; goal.append(copy); }
     }
-    if (ov.goal?.source && item.files[ov.goal.source]) {
-      goal.append(button(ov.goal.source,()=>showDocument(ov.goal.source),'sw-evidence'));
-    }
+    appendHandoff(goal,item,{t,fold,source});
     page.append(goal);
     const running = ov.active.filter(r=>r.state==='running' && match(r.seat));
     const live = make('section','sw-box sw-live');

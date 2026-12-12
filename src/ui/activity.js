@@ -102,7 +102,8 @@ export function activityControls({showDocument,showMessage,showBoard,showContext
     $('message').setAttribute('aria-label',t('留言','Message'));$('send').textContent=t('发送','Send');
     const events=item?.collaboration?.events;
     const process=events?.filter(event=>['progress','blocked','recovered'].includes(event.kind));
-    const changed=JSON.stringify([item?.scope,a,events?.at(-1),item?.collaboration?.panel?.lastReport,process,item?.collaboration?.overview,en,readOnly]);
+    const changed=JSON.stringify([item?.scope,a,events?.at(-1),item?.collaboration?.panel?.lastReport,process,
+      item?.collaboration?.overview,item?.continuity,item?.controller_rules,en,readOnly]);
     if(changed!==signature){
       signature=changed;
       const prev=$('recipient').value;

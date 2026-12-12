@@ -57,6 +57,8 @@ function setup(t) {
   writeFileSync(path.join(path.dirname(dir), 'outside.md'), 'outside worker scope');
   const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
   config.boardRoutes = [{ taskDirectory: dir }, { taskDirectory: other }];
+  // Board claims reload this file. The fake writer would overwrite draft.md if selected as the learner.
+  config.autoLearn = { enabled: false };
   writeFileSync(fixture.configPath, JSON.stringify(config));
   const { scope } = readHandoff(ctx, { keyword: 'returns' });
   const otherScope = readHandoff(ctx, { keyword: 'other' }).scope;
@@ -79,7 +81,6 @@ const find = (ctx, scope) => readReturnReceipts(ctx, { scope }).receipts[0];
 
 function reviewFixture(t) {
   const { ctx, dir, board, scope } = setup(t);
-  ctx.config.autoLearn.enabled = false;
   claimController(ctx, { scope, engine: 'test', controller_id: 'lead' });
   const workerId = 'wrk_review';
   const now = new Date().toISOString();
@@ -125,6 +126,7 @@ test('the overview follows the reviewed bytes and preserves the original verdict
   const file = path.join(dir, 'draft.md');
   function check(state, completed, integrity) {
     const item = readHandoff(ctx, { scope });
+    assert.equal(item.learning_state.latest_run, null, 'Review must leave the test draft under fixture control.');
     item.activity = readActivity(ctx, item);
     item.collaboration = readCollaboration(ctx, item);
     const panel = panelSnapshot(item, 'overview');

@@ -7,7 +7,8 @@ import { fileText, securePath } from './ui/fs-api.mjs';
 import { postMessage, readReturnReceipts, sendBoardReturns } from './board.mjs';
 import { ensureRuntimeLayout, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { selectInjectedLearnings } from './learning.mjs';
-import { controllerBrief, resolveRoleSkills } from './skills.mjs';
+import { controllerBrief, resolveControllerContext } from './skills.mjs';
+import { controllerClaims, taskContinuity } from './continuity.mjs';
 import { ensureTaskActiveOnClaim, getTaskLifecycle } from './task-lifecycle.mjs';
 import { uninitializedGuidance } from './workspace-init.mjs';
 import { readStatusNotices } from './status-notices.mjs';
@@ -25,7 +26,7 @@ function projectRuleStatus(project) {
   };
 }
 
-export function readHandoff(ctx, { scope, keyword, document } = {}) {
+export function readHandoff(ctx, { scope, keyword, document } = {}, { includeConfigured = false } = {}) {
   if (ctx.config.needsInit && (!scope || !ctx.config.projects[scope.split('/')[0]])) {
     return uninitializedGuidance(ctx.config);
   }
@@ -65,12 +66,16 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
           ? (live.host_kind === 'pending_codex_shell' ? 'requires_chat_shell' : 'bound') : 'superseded';
       }
       item.controller_brief = controllerBrief(ctx.config);
-      item.skills_loaded = resolveRoleSkills(ctx.config, {
-        role: 'controller',
+      const { sources, rules } = resolveControllerContext(ctx.config, {
+        includeConfigured,
         projectName: item.project,
         projectId: item.project_id,
         projectDir: item.project_dir,
-      }).sources;
+      });
+      item.skills_loaded = sources;
+      item.controller_rules = rules;
+      const leads = controllerClaims(ctx, item).flatMap(({ id, engine, name }) => [id, engine, name]);
+      item.continuity = taskContinuity(item, leads);
     }
     if (keyword || item.scope || item.project || item.matches?.length) return item;
   }
@@ -208,7 +213,7 @@ export function claimController(ctx, { scope, engine, controller_id, member_work
     ctx.returnObservers.set(scope, timer);
     void flush();
   }
-  const snapshot = readHandoff(ctx, { scope });
+  const snapshot = readHandoff(ctx, { scope }, { includeConfigured: true });
   const count = snapshot.active_workers.length;
   const warning = count > 0
     ? en

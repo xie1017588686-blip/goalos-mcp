@@ -12,6 +12,8 @@ Startup and takeover use the same built-in controller brief. Full `handoff(scope
 
 For complex work, agree on the use case, constraints and observable outcome. Try the criteria on samples that look complete but fail in use, and on valid alternative solutions. Within the approved scope, controllers can document and add necessary checks to protect the agreed outcome and arrange rework. Optional improvements do not block delivery. Changes to the goal or scale of investment require explicit authority. The controller reports what the evidence supports, gaps and next steps.
 
+For disk tasks, the overview links to the original brief, early instructions, changes and prior feedback. Expand project rules as needed. [Run the isolated workspace comparison](docs/workspace-lab.md).
+
 ## Start
 
 Requires Node.js 22.5 or newer. No external npm dependencies. Choose either initialization path to create `~/.goalos/config.json` (both support `--dry-run` preview):

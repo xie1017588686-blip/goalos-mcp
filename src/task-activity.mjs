@@ -1,3 +1,4 @@
+import { taskBriefFile } from './workspace.mjs';
 import { diskBoardPosts } from './board.mjs';
 import { taskRoutes } from './seat-routes.mjs';
 import { lstatSync } from 'node:fs';
@@ -370,9 +371,7 @@ export function taskActivity(item, brief='', routes=[], available) {
 export function readActivity(ctx,item) {
   const names=Object.keys(item.files);
   const known=name=>Object.hasOwn(item.files,name) ? name : undefined;
-  const file=known(item.brief_file) ?? matchLayoutFile(ctx.config,'brief',names)
-    ?? names.find(name=>/^(任务书|brief)\.md$/i.test(name))
-    ?? names.find(name=>/^(任务书[-_]当前|brief[-_]current)\.md$/i.test(name));
+  const file=known(item.brief_file) ?? taskBriefFile(ctx.config, names);
   const roots=workspaceRoots(ctx.config);
   const brief=file?fileText(securePath(roots,item.files[file])):'';
   const processFile=known(item.process_file) ?? matchLayoutFile(ctx.config,'process',names);

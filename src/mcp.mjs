@@ -31,7 +31,7 @@ const READ_ONLY_TOOLS = [
   },
   {
     name: 'handoff',
-    description: 'Find original task files, board and workers by project/task keyword, or read a configured scope.',
+    description: 'Find a task by keyword or scope. For disk tasks, compare continuity excerpts and controller_rules with the current originals, workers and receipts. Use document to read a named original.',
     inputSchema: {
       type: 'object',
       properties: { scope: { type: 'string' }, keyword: { type: 'string' },
@@ -415,7 +415,12 @@ const CONTROLLER_TOOLS = [
 ];
 
 export function getToolCatalog(controllerMode = false) {
-  return controllerMode ? [...READ_ONLY_TOOLS, ...CONTROLLER_TOOLS] : [...READ_ONLY_TOOLS];
+  if (!controllerMode) return [...READ_ONLY_TOOLS];
+  // Configured personal rules may live outside the workspace. Grant them only
+  // on the controller connection, never based on client-supplied arguments.
+  const read = READ_ONLY_TOOLS.map(tool => tool.name === 'handoff'
+    ? { ...tool, run: (ctx, args) => readHandoff(ctx, args, { includeConfigured: true }) } : tool);
+  return [...read, ...CONTROLLER_TOOLS];
 }
 
 export async function runMcpServer(ctx, { controllerMode = false, workerProof, input = process.stdin, output = process.stdout } = {}) {

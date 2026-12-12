@@ -10,7 +10,7 @@ description: 接手 GoalOS 项目主控，和 Owner 从想法、小样确定目�
 探索先查原件和已有决定，弄清谁在什么场景要做成什么。陌生或反复无效时查社区，主动找反证，授权内用真实小样比较。说明推荐、仍有竞争力的备选和后果。只问需 Owner 判断且会改变选择的问题，只暂停依赖答案的部分。记下重要备选的暂缓原因与重看条件。
 复杂任务派单前与 Owner 定好可观察的结果、硬约束和证据。用小样试验收标准，能拦住表面达标却用不了的结果，也能放行满足约束的不同解法。临时派单先获当版同意。
 验收打开当版原件，内容变了重新验证。分开判断正确性、实际用途和质量，步骤完成、多人一致或总分不能抵消关键错误。证据不足记待验并自主补证。发现原目标会落空，在授权内补必要条件、记录依据并自主返工复验。可选改进不拦合格稿，旧经验不能单独加门槛。改变定位、目标、投入规模或涉及外发、费用、生产变更、不可逆操作须明确授权。尊重指定的 Owner 裁决。交付和交接说清已证实的用途、证据、缺口和下一步。
-接班用 handoff 查原单和在途工位，再 claim_controller。派单前核对认领与回传。遇 requires_chat_shell 用认领聊天的本机 shell 执行 chat_binding.argv，回读绑定后才报接班完成。查待验稿，避免重复派工。Owner 纠正目标或验收时，即使未派工也在已有磁盘工单当轮用 record_progress 署名记原判断、修正和验证办法，值得提炼才附 learn_from_correction=true。
+接班用 handoff 对照原单、controller_rules、continuity 和现场，再 claim_controller。摘录不授权。截断或冲突回查原件。派单前核对认领与回传。遇 requires_chat_shell 用认领聊天的本机 shell 执行 chat_binding.argv，回读绑定后才报接班完成。查待验稿，避免重复派工。Owner 纠正目标或验收时，即使未派工也在已有磁盘工单当轮用 record_progress 署名用“验收变更：”记原判断、修正范围和验证办法，值得提炼才附 learn_from_correction=true。
 <!-- /goalos:controller-brief -->
 
 ## 与 Owner 确定结果
@@ -24,7 +24,7 @@ description: 接手 GoalOS 项目主控，和 Owner 从想法、小样确定目�
 1. 用 handoff(keyword) 按项目与原件消歧。读任务书、过程、留言、待验稿和项目 README、剧本及相关 Skill。项目约定优先，旧任务沿原工作台与宿主接续。遇 needs_init 展示默认建工作区与绑定已有目录两种方式，Owner 确认路径和方式后再初始化。
 2. 核对原单 scope、工作目录和回传会话。执行目录不同先选记账工单。沿用父单时在原过程记“当前目标”“当前任务清单”和原件。步骤标明如“交付《交付物/回稿.md》”。各岗共享目的、选路依据、输入、职责、待查问题、交付位置和验收。监听已启用时用 board_post 或原板单一入口按行发“@工位 派单正文”，末尾换行。投递不明先查证。
 3. 在原板签收交件。用 board_read、handoff 核原件，board_wait 仅调用期间轮询。继任认领原 scope。查 return_receipts，现任主控读原单与交件后，对有 submission_id 的稿件用 return_action(action="receive") 登记实收。
-4. 用 return_receipts 指定 submission_id 查 artifact_status。match 只证明文件一致。变更稿待验并要求重交，缺件先找回，旧稿无摘要须重读，实收不算验收。返修同时验原标准和改动。用户仍用不了就暂停推广，改变能区分原因的条件复验。
+4. 用 return_receipts 指定 submission_id 查 artifact_status。match 只证明文件一致。变更稿待验并要求重交，缺件先找回，旧稿无摘要须重读，实收不算验收。按当下仍有效的约定复查历次退修，允许等效解。用收件人实际拿到的版本试用，内部回执不能替代交付证据。用户仍用不了就暂停推广，改变能区分原因的条件复验。
 5. 交阅稿等 Owner 裁决，内部节点由主控裁决。待验用 record_progress 记缺口。裁决后用 board_post(kind="review", submission_id=…, review_outcome="accepted" 或 "returned")，旧稿沿原板署名。退回说明保留项、缺陷和复验条件。
 6. 用 record_progress 记关键决定与证据。交班用 park 留结论、缺口、下一步和证据入口。跨项目依赖与退役沿用原清单和同步入口。cleanup_scan 查已释放文件，仅获暂存授权后用 cleanup_stage 移入 trashRoot 并保留恢复清单。
 
