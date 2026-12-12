@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline';
 import { getPendingLearningPayload, reviewLearningCandidate, triggerAutoLearning } from './auto-learn.mjs';
-import { actOnReturn, postMessage, postWorkerMessage, readBoard, readReturnReceipts, waitBoard, recordProgress } from './board.mjs';
+import { actOnReturn, postMessage, postWorkerMessage, readBoard, inspectReturnReceipts, waitBoard, recordProgress } from './board.mjs';
 import { scanCleanup, stageCleanup } from './cleanup.mjs';
 import { refreshBoardConfig } from './config.mjs';
 import { claimController, parkHandoff, readHandoff } from './handoff.mjs';
@@ -60,7 +60,7 @@ const READ_ONLY_TOOLS = [
   },
   {
     name: 'return_receipts',
-    description: 'Find structured submissions on the original task board, their host delivery and controller receipt, and linked reviews. Reading does not acknowledge receipt.',
+    description: 'Read submissions, delivery, receipts and review history without acknowledging. Pass submission_id to check artifact_status (match, changed, missing, unverifiable, text). A match confirms file identity only.',
     inputSchema: {
       type: 'object',
       properties: { scope: { type: 'string' }, worker_id: { type: 'string' }, submission_id: { type: 'string' } },
@@ -68,7 +68,7 @@ const READ_ONLY_TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    run: readReturnReceipts,
+    run: inspectReturnReceipts,
   },
   {
     name: 'board_wait',
@@ -200,7 +200,7 @@ const CONTROLLER_TOOLS = [
         artifact_kind: { type: 'string' },
         worker_id: { type: 'string' },
         submission_id: { type: 'string', description: 'Link a controller review to this structured submission.' },
-        review_outcome: { type: 'string', enum: ['accepted','returned'], description: 'Decision on this submission. Omit for comments without a decision.' },
+        review_outcome: { type: 'string', enum: ['accepted','returned'], description: 'Accept only after checking the current result against the agreed use case. Return a demonstrated defect. When evidence is incomplete, record the gap without a verdict.' },
       },
       required: ['scope', 'text'],
       additionalProperties: false,

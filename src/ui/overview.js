@@ -125,13 +125,19 @@ export function overviewView({ t, label, showDocument, showContext }) {
       done.append(make('summary','sw-summary',t('已完成','Completed') + ' · ' + completed.length));
       for (const step of scoped) {
         const status = {
-          accepted: t('主控验收通过','Review accepted'), checked: t('原单已勾选','Marked on the plan'),
+          accepted: step.integrity === 'untracked'
+            ? t('历史验收通过 · 当版内容未核对','Accepted on record · current file unchecked')
+            : t('主控验收通过','Review accepted'),
+          recheck: step.integrity === 'changed'
+            ? t('原件已变更 · 待复验','File changed · review again')
+            : t('无法核对原件 · 待复验','File could not be verified · review again'),
+          checked: t('原单已勾选','Marked on the plan'),
           received: t('主控已收件 · 待验收','Controller received · awaiting review'),
           pending: t('待完成','Pending'), reopened: t('已重开','Reopened'), unverified: t('未列核验状态','No recorded status'),
         }[step.state] ?? label(step.state);
         const title = (step.number ? step.number + ' ' : '') + clean(step.title);
         const evidence = step.evidence ?? (step.output && item.files[step.output] ? {source:step.output} : step);
-        const mark = step.complete ? 'done' : ['blocked','returned','reopened','missing','failed','no_receipt'].includes(step.state) ? 'blocked' : step.state;
+        const mark = step.complete ? 'done' : ['blocked','returned','reopened','missing','recheck','failed','no_receipt'].includes(step.state) ? 'blocked' : step.state;
         (step.complete ? done : box).append(row(title,status,step.seat,mark,()=>source(evidence)));
       }
       if (completed.length) box.append(done);
@@ -158,7 +164,10 @@ export function overviewView({ t, label, showDocument, showContext }) {
       if (assigned.length) head.append(make('small','sw-fraction',assigned.filter(o=>o.state==='accepted').length+'/'+assigned.length));
       line.append(head);
       if (last) line.append(button(clean(last.text),()=>source(last),'sw-evidence'));
-      for (const o of assigned) line.append(row(o.title || o.file,label(o.state),null,o.state==='accepted'?'done':'pending',item.files[o.file]?()=>showDocument(o.file):null));
+      for (const o of assigned) {
+        const status = o.integrity === 'untracked' ? t('仅有历史验收','Accepted on record only') : label(o.state);
+        line.append(row(o.title || o.file,status,null,o.state==='accepted'?'done':'pending',item.files[o.file]?()=>showDocument(o.file):null));
+      }
       const card = make('section','sw-workline');
       card.append(line);
       if (actor.duty) {

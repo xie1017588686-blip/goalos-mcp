@@ -2,6 +2,7 @@ import {overviewView} from './overview.js';
 const $ = id => document.getElementById(id);
 const node = (tag,text,cls='') => Object.assign(document.createElement(tag),{textContent:text,className:cls});
 const labels = {
+  recheck:['原件待复验','Recheck file'],
   pending:['待接单','Pending'],recorded:['有派单记录','On record'],controller:['接任主控','Controller'],
   queued:['排队中','Queued'],running:['执行中','Working'],ack:['已签收','Acknowledged'],submitted:['已交稿 · 待核验','Submitted · awaiting review'],
   accepted:['已完成','Accepted'],returned:['需返修','Returned'],missing:['缺少原件','Missing file'],blocked:['有阻塞回执','Blocked'],

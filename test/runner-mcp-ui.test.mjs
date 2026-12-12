@@ -340,6 +340,9 @@ test('controller guidance is available before a task exists and survives a hando
   assert.match(brief, /反证/);
   assert.match(brief, /只暂停依赖答案的部分/);
   assert.match(brief, /重看条件/);
+  assert.match(brief, /小样试验收标准.*不同解法/);
+  assert.match(brief, /证据不足记待验.*授权内补必要条件/);
+  assert.match(brief, /可选改进不拦合格稿.*投入规模.*须明确授权/);
   assert.match(brief, /record_progress/);
   assert.equal(runStdio(fixture, [], [init])[0].instructions, undefined);
 

@@ -23,7 +23,7 @@ export function panelSnapshot(item, view) {
     activity: { goal: item.activity.goal, partial: item.activity.partial, steps: item.activity.steps,
       runs: item.activity.runs?.map(({id,seat,state,startedAt,endedAt}) => ({id,seat,state,startedAt,endedAt})),
       members: item.activity.members.map(({name,state,controller,model,effort,assignment,brief,selectable,delivery}) => ({name,state,controller,model,effort,assignment,brief,selectable,delivery})),
-      outputs: item.activity.outputs.map(({file,title,seat,state}) => ({file,title,seat,state})) },
+      outputs: item.activity.outputs.map(({file,title,seat,state,integrity}) => ({file,title,seat,state,...(integrity && {integrity})})) },
     collaboration: { actors, partial, overview: { ...overview, earlierEvidence: overview.earlierEvidence?.map(compact) },
       panel: { ...panel, boardCount: events.filter(event => event.source === boardName).length },
       events: events.filter(event => ids.has(event.id)).map(compact) } };

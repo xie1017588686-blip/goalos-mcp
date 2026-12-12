@@ -65,6 +65,9 @@ test('workspace init supports dry-run, scaffold, custom JSON layout bind, extraP
   assert.equal(created.status, 'initialized');
   assert.equal(created.created_files.length, 4);
   assert.ok(created.starter_scope);
+  const zhBrief = readFileSync(created.created_files.find(file => file.endsWith('需求说明.md')), 'utf8');
+  assert.match(zhBrief, /约定场景.*可观察的结果和验证依据/);
+  assert.match(zhBrief, /当版原件.*待验/);
   assert.equal(existsSync(cfgPath), true);
 
   const loaded = loadConfig(cfgPath);
@@ -128,6 +131,10 @@ test('workspace init supports dry-run, scaffold, custom JSON layout bind, extraP
   const scaffolded = createTaskScaffold(ctx.config, { project: 'alpha', task: 'sprint-2', goal: 'Ship v2', authorize: true });
   assert.equal(scaffolded.status, 'created');
   assert.equal(scaffolded.authorized, true);
+  const enBrief = readFileSync(path.join(customWs, 'alpha', 'my-tasks', 'sprint-2', 'brief.md'), 'utf8');
+  assert.match(enBrief, /Ship v2[\s\S]*actual use case.*observable result and evidence/);
+  assert.match(enBrief, /current deliverable.*pending/);
+  assert.ok(enBrief.includes('log.md') && enBrief.includes('chat.md'));
   assert.equal(existsSync(path.join(customWs, 'alpha', 'my-tasks', 'sprint-2', 'chat.md')), true);
   assert.equal(existsSync(path.join(customWs, 'alpha', 'my-tasks', 'sprint-2', 'log.md')), true);
 

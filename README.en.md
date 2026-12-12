@@ -10,6 +10,8 @@ During discovery the controller checks original sources, compares viable alterna
 
 Startup and takeover use the same built-in controller brief. Full `handoff(scope)` and `claim_controller` responses include pending lessons. New drafts still reach `board_wait` and configured chat notifications. Routine board, document and receipt reads omit repeated drafts. Defer ordinary suggestions to review and wait for explicit Owner approval of the lesson and its scope.
 
+For complex work, agree on the use case, constraints and observable outcome. Try the criteria on samples that look complete but fail in use, and on valid alternative solutions. Within the approved scope, controllers can document and add necessary checks to protect the agreed outcome and arrange rework. Optional improvements do not block delivery. Changes to the goal or scale of investment require explicit authority. The controller reports what the evidence supports, gaps and next steps.
+
 ## Start
 
 Requires Node.js 22.5 or newer. No external npm dependencies. Choose either initialization path to create `~/.goalos/config.json` (both support `--dry-run` preview):
@@ -58,7 +60,11 @@ Discovery reads files. To enable delivery, register an installed local engine un
 
 A writable disk workbench starts the local watcher. Use `board_post` to post a single-line assignment beginning with `@editor`. Workers acknowledge and return their output on the original board. Record progress in the original process file with `record_progress`. The watcher baselines old lines on first start and deduplicates identical deliveries to a seat within a task. Inspect the original receipt when a dispatch outcome is uncertain. Engines run as the operating system user; configure the engine's own sandbox as needed.
 
-A brief may declare `Deliverable | editor | draft.md | review | First draft`. A signed `Review | accepted | draft.md` and the file on disk establish acceptance. Filter the overview by member or select **Show overview** on the graph to watch progress and messages together.
+A brief may declare `Deliverable | editor | draft.md | review | First draft`. Link the step in the active plan with `` Deliver `draft.md` ``. Filter the overview by member or select **Show overview** on the graph to watch progress and messages together.
+
+For a disk worker submission, pass `submission_id` to `return_receipts` to check the current `artifact_status`. Before recording a linked acceptance, GoalOS checks the file's SHA-256 again. A match establishes file identity only. A missing, changed or unverifiable original blocks acceptance. Receipt, comments and returns remain available. The overview rechecks accepted steps linked to a file when read. Changed files require review and no longer count as complete. Resubmit the revision. Earlier decisions stay on the board.
+
+Legacy Markdown supports a signed `Review | accepted | draft.md`. The overview preserves the historical step count and flags acceptances without a digest. Inspect the current file before delivery.
 
 Configured legacy projects also support document editing, galleries, lessons, and cleanup; run `npm run demo-ui` for an isolated preview of that mode. [Controller skill](skills/goalos-controller/SKILL.md) · [Workbench skill](skills/goalos-workbench/SKILL.md)
 

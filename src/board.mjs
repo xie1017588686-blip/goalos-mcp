@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { getPendingLearningPayload, isAcceptanceMessage, triggerAutoLearning } from './auto-learn.mjs';
 import { ensureRuntimeLayout, isPathInside, preferredLayoutFile, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 import { securePath, fileText } from './ui/fs-api.mjs';
+import { artifactInTask, artifactStatus, verdictPattern, verdictState } from './review-evidence.mjs';
 import { confirmSubmission, deliverWorkerReturns, makeSubmissionId, receiveWorkerReturn, reserveSubmission, requireCurrentChat, workerReturnIdentity, workerReturnReceipts } from './worker-returns.mjs';
 
 function diskBoard(ctx, scope, write = false, processNote = false) {
@@ -56,23 +57,6 @@ function boardLines(file) {
   return lines;
 }
 
-function artifactInTask(directory, artifactPath) {
-  if (typeof artifactPath !== 'string' || !artifactPath.trim()) throw new Error('Expected a task artifact path.');
-  const candidate = securePath([directory], path.resolve(directory, artifactPath));
-  const fd = openSync(candidate, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1) throw new Error('Expected a regular, unshared task artifact.');
-    const hash = createHash('sha256');
-    const chunk = Buffer.alloc(64 * 1024);
-    let length;
-    while ((length = readSync(fd, chunk)) > 0) hash.update(chunk.subarray(0, length));
-    const after = fstatSync(fd);
-    if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw new Error('Artifact changed while it was read.');
-    return { path: candidate, sha: hash.digest('hex') };
-  } finally { closeSync(fd); }
-}
-
 export function postWorkerMessage(ctx, proof, args) {
   const worker = workerReturnIdentity(ctx, proof);
   const kind = args.kind ?? 'note';
@@ -121,6 +105,16 @@ function computeArtifactSha(config, project, candidatePath) {
   return { abs, sha256 };
 }
 
+function approvesSubmission(outcome, text) {
+  if (outcome) return outcome === 'accepted';
+  // The receipt reader evaluates the review body, the legacy board reader also sees individual lines.
+  const accepted = line => {
+    const verdict = line.match(verdictPattern);
+    return verdict && verdictState(verdict[1]) === 'accepted';
+  };
+  return accepted(text) || text.split(/\r?\n/).some(accepted);
+}
+
 export function postMessage(ctx, {
   scope,
   sender = 'controller',
@@ -154,6 +148,14 @@ export function postMessage(ctx, {
       const [receipt] = workerReturnReceipts(ctx, { scope, submission_id });
       if (!receipt || receipt.delivery_state === 'board_write_unknown' || (worker_id && worker_id !== receipt.worker_id)) {
         throw new Error('Review does not match a confirmed submission in this scope.');
+      }
+      if (approvesSubmission(review_outcome, text)) {
+        const [submission] = inspectReturnReceipts(ctx, { scope, submission_id }).receipts;
+        if (!submission?.original) throw new Error('Cannot locate the original submission on this task board.');
+        const status = submission.artifact_status;
+        if (status !== 'match' && status !== 'text') {
+          throw new Error(`Cannot accept this submission. The original artifact is ${status}. Verify the original or request a new submission.`);
+        }
       }
       worker_id = receipt.worker_id;
     }
@@ -301,6 +303,17 @@ export function readReturnReceipts(ctx, args, knownItem) {
       return { ...receipt, original: original ? { ...original[1], seq: original[0] + 1 } : null, reviews };
     }),
   };
+}
+
+// Only an explicit single-submission lookup or decision should read the file.
+// Notification delivery, receipt lists and handoff can contain many historical versions.
+export function inspectReturnReceipts(ctx, args) {
+  const result = readReturnReceipts(ctx, args);
+  if (args.submission_id && result.receipts.length) {
+    const [receipt] = result.receipts;
+    receipt.artifact_status = artifactStatus(path.dirname(receipt.board_path), receipt.original);
+  }
+  return result;
 }
 
 export function sendBoardReturns(ctx, options) {
