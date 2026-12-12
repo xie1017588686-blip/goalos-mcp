@@ -120,6 +120,9 @@ export function taskContinuity(item, previousLeads = []) {
       } else if (directive.test(note.text)) addressed({ ...note, kind: 'addressed' }, true, false);
     }
   }
+  // A project can delegate decisions to someone with an unfamiliar title.
+  // Expose a bounded index into the originals. Labels do not elevate a speaker.
+  const other = new Map();
   for (const doc of [board, process]) {
     const { name } = doc;
     for (const [part, text] of doc.parts.entries()) {
@@ -149,6 +152,13 @@ export function taskContinuity(item, previousLeads = []) {
         if (header && Number.isFinite(Date.parse(header[1]))) {
           [, time, author] = header;
           canRead = isLead(author) || isOwner(author);
+          if (!canRead) {
+            const entry=other.get(name) ?? {document:name,records:0,speakers:[]};
+            entry.records++;
+            if (/^[\p{L}\p{N}_ -]{1,36}$/u.test(author))
+              entry.speakers=[author,...entry.speakers.filter(a=>a!==author)].slice(0,5);
+            other.set(name,entry);
+          }
           quoted = false;
           headings.length = 0;
           phase = undefined;
@@ -188,6 +198,7 @@ export function taskContinuity(item, previousLeads = []) {
     }
   }
 
+  if (other.size) out.other_records=[...other.values()];
   // Linked receipts were independently resolved against the original board.
   // A review in an omitted region still has a usable source reference.
   if (board.clipped || (out.addressed && !legacy && !out.assignment)) {

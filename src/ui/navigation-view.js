@@ -19,8 +19,16 @@ const phases = {
   done:['已完成','Done'],
 };
 
+const verdicts = {
+  open:['待主控核实','Awaiting controller review'],
+  adopted:['已采纳 · 未复验','Adopted · awaiting recheck'],
+  deferred:['暂缓处理','Deferred'],
+  dismissed:['未采纳','Dismissed'],
+  resolved:['已复验通过','Retest passed'],
+};
+
 export function appendNavigation(goal, item, { t, fold, source, preview }) {
-  const { current, statement, pending, criteria, checkpoint, gaps } = item.snapshot;
+  const { current, statement, pending, criteria, checkpoint, gaps, feedback } = item.snapshot;
   function field(parent, name, value, tone = '') {
     const row = make('div','sw-fact'+(tone ? ' sw-'+tone : ''));
     const body = make('div','sw-fact-body');
@@ -32,7 +40,7 @@ export function appendNavigation(goal, item, { t, fold, source, preview }) {
   const reason = key => t(...(reasons[key] ?? ['需核对原件','Check original']));
   const phase = key => t(...(phases[key] ?? ['待核','Unconfirmed']));
   const note = e => link(e.text+(e.partial ? '…' : ''),()=>source(e));
-  const currentTitle = t('当前成果','Current delivery');
+  const currentTitle = t('正式交付','Current delivery');
   if (current.status === 'current') {
     const body = field(goal,currentTitle);
     const mark = make('small','sw-version',current.version.slice(0,10));
@@ -64,6 +72,46 @@ export function appendNavigation(goal, item, { t, fold, source, preview }) {
   if (criteria) field(goal,t('验收变更','Acceptance change')).append(note(criteria));
   const held = ['waiting','blocked'].includes(checkpoint?.phase);
   if (checkpoint) field(goal,phase(checkpoint.phase),null,held ? 'alert' : '').append(note(checkpoint));
+  if (statement) {
+    const title = t('主控判断','Controller assessment')+' · '+phase(statement.state);
+    const plan = fold(statement.stale ? 'prior-statement' : 'statement','sw-reference sw-statement',!statement.stale);
+    plan.append(make('summary','sw-summary',statement.stale
+      ? t('依据有变，重核后再继续','Evidence changed, recheck before continuing')+' · '+t('旧判断','Last assessment') : title));
+    if (statement.goal) field(plan,t('目标','Goal'),statement.goal);
+    if (statement.acceptance) field(plan,t('验收依据','Acceptance criteria'),statement.acceptance);
+    if (statement.task_notes_only) field(plan,t('依据范围','Coverage'),
+      t('只引用了工单记录，无法据此发现未引用的交付物被替换。','Only task notes cited. A change to an uncited output can go undetected.'),'alert');
+    if (statement.remaining) field(plan,t('待解事项','Remaining'),statement.remaining);
+    if (statement.next_action) field(plan,statement.stale ? t('原计划','Prior plan') : t('下一步','Next action'),statement.next_action);
+    const remainingEvidence = statement.evidence.filter(e=>!reviewFiles.includes(e));
+    if (remainingEvidence.length) {
+      const body = field(plan,t('依据','Evidence'));
+      for (const e of remainingEvidence) body.append(link(e.source,()=>e.sha256 ? preview(item.scope,'source',e) : source(e)));
+    }
+    if (statement.stale) plan.className += ' sw-stale';
+    goal.append(plan);
+  } else if (!held) field(goal,t('验收与待解','Criteria and gaps'),t('主控尚未登记，请核对任务书。','No assessment recorded. Check the task brief.'));
+
+  if (feedback !== undefined) {
+    const { total, open, stale, items = [] } = feedback ?? {};
+    const count = total ? t('待处理 '+open+' 条 · 共 '+total+' 条',open+' open · '+total+' total')
+      + (stale ? t(' · 其中 '+stale+' 条需重核',' · '+stale+' to recheck') : '') : t('尚无记录','None recorded');
+    const body = field(goal,t('试用反馈','Trial feedback'),count,open ? 'alert' : '');
+    if (total) body.append(make('small','',t('反馈不改变授权或交付验收状态。','Feedback does not grant access or approve a delivery.')));
+    for (const [index,entry] of items.entries()) {
+      const verdict = t(...(Object.hasOwn(verdicts,entry.verdict) ? verdicts[entry.verdict] : verdicts.open));
+      const status = entry.stale ? t('依据已变 · 需重核','Evidence changed · recheck')
+        : entry.verdict === 'resolved' ? t('主控记录 · 已复验通过','Controller reports retest passed') : verdict;
+      const row = fold('feedback-'+(entry.id ?? index),'sw-more sw-feedback',false);
+      const head = make('summary','sw-summary');
+      head.append(make('span','sw-note-label',status),make('span','sw-note-copy',entry.observation));
+      row.append(head);
+      field(row,t('试用意见','Observation'),entry.observation);
+      field(row,entry.stale ? t('主控原判','Prior verdict') : t('主控判定','Controller verdict'),
+        verdict+(entry.reason ? ' · '+entry.reason : ''));
+      body.append(row);
+    }
+  }
   if (pending.length) {
     const body = field(goal,t('原单未勾选','Unchecked on plan'));
     if (reviewing) body.append(make('small','',t('已有待验材料，请对照原件核实完成情况。','Review evidence is available. Check the originals before inferring completion.')));
@@ -74,23 +122,6 @@ export function appendNavigation(goal, item, { t, fold, source, preview }) {
       body.append(rest);
     }
   }
-  if (statement) {
-    const title = t('主控判断','Controller assessment')+' · '+phase(statement.state);
-    const plan = fold(statement.stale ? 'prior-statement' : 'statement','sw-reference sw-statement',!statement.stale);
-    plan.append(make('summary','sw-summary',statement.stale
-      ? t('依据有变，重核后再继续','Evidence changed, recheck before continuing')+' · '+t('旧判断','Last assessment') : title));
-    if (statement.goal) field(plan,t('目标','Goal'),statement.goal);
-    if (statement.acceptance) field(plan,t('验收依据','Acceptance criteria'),statement.acceptance);
-    if (statement.remaining) field(plan,t('缺口','Remaining'),statement.remaining);
-    if (statement.next_action) field(plan,statement.stale ? t('原计划','Prior plan') : t('下一步','Next action'),statement.next_action);
-    const remainingEvidence = statement.evidence.filter(e=>!reviewFiles.includes(e));
-    if (remainingEvidence.length) {
-      const body = field(plan,t('依据','Evidence'));
-      for (const e of remainingEvidence) body.append(link(e.source,()=>e.sha256 ? preview(item.scope,'source',e) : source(e)));
-    }
-    if (statement.stale) plan.className += ' sw-stale';
-    goal.append(plan);
-  } else if (!held) field(goal,t('下一步','Next action'),t('主控尚未登记','No assessment recorded'));
   if (gaps.length) {
     const body = field(goal,t('记录缺口','Record gaps'),null,'alert');
     for (const gap of gaps) body.append(gap.source ? link(reason(gap.reason)+' · '+gap.source,()=>source(gap))

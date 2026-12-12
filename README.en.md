@@ -14,7 +14,7 @@ Use a separate copy of the runtime. The automatic backup before schema migration
 
 During discovery the controller checks original sources, compares viable alternatives and runs authorized prototypes. It surfaces decisions that change the outcome. Once scope and acceptance criteria are agreed, it works and reviews within that authority. A promising alternative can stay in the existing progress notes with a reason to revisit it. Worker access to skills and lessons is scoped to the assignment.
 
-Startup and takeover use the same built-in controller brief. Full `handoff(scope)` and `claim_controller` responses include pending lessons. New drafts still reach `board_wait` and configured chat notifications. Routine board, document and receipt reads omit repeated drafts. Defer ordinary suggestions to review and wait for explicit Owner approval of the lesson and its scope.
+The packaged controller uses a [short entry and versioned feedback](docs/controller-focus.md). Existing commands using only `--controller` keep the full brief. Open `handoff(scope, view="full")` to see pending lessons. New drafts still reach `board_wait` and configured chat notifications. Routine board, document and receipt reads omit repeated drafts. Defer ordinary suggestions to review and wait for explicit Owner approval of the lesson and its scope.
 
 For complex work, agree on the use case, constraints and observable outcome. Try the criteria on samples that look complete but fail in use, and on valid alternative solutions. Within the approved scope, controllers can document and add necessary checks to protect the agreed outcome and arrange rework. Optional improvements do not block delivery. Changes to the goal or scale of investment require explicit authority. The controller reports what the evidence supports, gaps and next steps.
 
@@ -48,7 +48,7 @@ Register this command with your MCP client, replacing the executable path with t
   "mcpServers": {
     "goalos-mcp": {
       "command": "node",
-      "args": ["--experimental-sqlite", "/absolute/path/to/goalos-mcp/bin/goalos-mcp.mjs", "--controller", "--ui", "--port", "0"]
+      "args": ["--experimental-sqlite", "/absolute/path/to/goalos-mcp/bin/goalos-mcp.mjs", "--controller", "--focus", "--ui", "--port", "0"]
     }
   }
 }

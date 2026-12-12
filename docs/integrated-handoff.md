@@ -2,6 +2,8 @@
 
 本页描述 1.0 草稿的云端候选。包版本保持 0.5.5。工作台显示源码提交短号，开发改动标为 `+local`，没有可核实的 Git 信息时显示未知。以实际运行入口核对版本。
 
+仓库默认配置启用[短入口和试用反馈](controller-focus.md)。下面涉及 `snapshot`、`continuity` 和项目规则的说明对应 `handoff(scope, view="full")`。
+
 ## 第一次接手
 
 1. 连接时先看工具说明。项目名未知，用 `workspace_map()` 获取项目名、短简介和稳定标识。按 `project_id` 展开工单与依赖；`state_source=default` 只代表系统缺少活跃信号。只读核查不会要求认领。

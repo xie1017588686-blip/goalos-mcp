@@ -54,6 +54,31 @@ function workerInputs(inputs, audits, titles) {
   });
 }
 
+// Feedback is untrusted prose. It cannot add a citation or a preview target.
+function feedbackText(value) {
+  if (typeof value !== 'string') return '';
+  // Keep quoted paths with spaces together. Leave fractions and A/B comparisons intact.
+  const tokens = /"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|[^\s"'\x60，。）》)]+/gu;
+  const pathLike = /\\|(?:^|[.:"'~\x60])\/|\/\p{L}[^/]*\/|\/[^/]+\.\w+/u;
+  return excerpt(value.replace(/[\u202a-\u202e\u2066-\u2069]/gu, '')
+    .replace(tokens, word => pathLike.test(word) ? '[…]' : word));
+}
+function feedbackSummary(feedback) {
+  if (feedback == null) return feedback;
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  const { total, open, stale, items = [] } = feedback;
+  // Preserve the server's newest-first order within each group. Counts cover
+  // the whole task, including items outside this three-record preview.
+  return { total:count(total), open:count(open), deferred:count(feedback.deferred), stale:count(stale),
+    items:items.slice(0,3).map(({ id, revision, observation, verdict, reason, stale }) => ({
+      id:typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : null,
+      revision:count(revision), observation:feedbackText(observation),
+      verdict:['open','adopted','dismissed','resolved','deferred'].includes(verdict) ? verdict : 'open',
+      reason:feedbackText(reason), stale:stale === true,
+    })),
+  };
+}
+
 export function navigationData({ snapshot, scope, files }, audits = [], titles) {
   if (!snapshot || snapshot.scope !== scope) return null;
   const { goal, criteria, assignment, checkpoint, decisions = [], pending = [], gaps = [], current, statement, worker_inputs = [] } = snapshot;
@@ -69,12 +94,13 @@ export function navigationData({ snapshot, scope, files }, audits = [], titles) 
       files:status === 'current' ? current.files.filter(f=>localName(f.path) && localName(f.source))
         .map(({ source, path, sha256, bytes })=>({ source, path, sha256, bytes, previewable:canPreviewPublished(path) })) : [] },
     statement:statement && {
-      goal:excerpt(statement.goal), acceptance:excerpt(statement.acceptance), remaining:excerpt(statement.remaining),
-      next_action:excerpt(statement.next_action), state:statement.state, stale:!!statement.stale,
+      task_notes_only:!!statement.task_notes_only, goal:excerpt(statement.goal), acceptance:excerpt(statement.acceptance), remaining:excerpt(statement.remaining),
+      next_action:snapshot.paused || snapshot.feedback?.open > (snapshot.feedback?.deferred ?? 0) ? '' : excerpt(statement.next_action), state:statement.state, stale:!!statement.stale,
       evidence:(statement.evidence ?? []).map(({document,anchor,sha256})=>
         note({source:document,anchor}) ?? (localName(document) && /^[a-f0-9]{64}$/.test(sha256)
           ? {source:document,path:document,sha256} : null)).filter(Boolean),
     },
+    feedback:feedbackSummary(snapshot.feedback),
     worker_inputs:workerInputs(worker_inputs,audits,titles),
   };
 }

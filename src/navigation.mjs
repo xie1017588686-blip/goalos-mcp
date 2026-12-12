@@ -1,3 +1,5 @@
+import { verifyTrialMaterial } from './trial.mjs';
+import { appendFeedback, feedbackSummary, readThreads } from './feedback.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
@@ -184,7 +186,9 @@ function checkedStatement(ctx,item,current) {
     stale=(last.state==='done' && onHold(ctx,item)) || last.version!==(current.version??null) || last.delivery_status!==current.status || stamp!==changes(item)
       || last.evidence.some(e=>hash(original(ctx,item,e.document,true))!==e.sha256);
   } catch { /* Missing or renamed inputs need rechecking. */ }
-  return {...record,stale};
+  const notes=new Set([item.brief_file,item.board_file,item.process_file]);
+  const task_notes_only=record.evidence.every(e=>notes.has(e.document));
+  return {...record,stale,task_notes_only};
 }
 export function requireLead(ctx,scope,controller_id) {
   const item=task(ctx,scope);
@@ -193,6 +197,52 @@ export function requireLead(ctx,scope,controller_id) {
   const lead=ctx.db.prepare('SELECT controller_id FROM controllers WHERE scope=?').get(scope);
   if (!lead || lead.controller_id!==controller_id) throw new Error('Current controller identity required.');
   return item;
+}
+
+function checkCitation(ctx,item) {
+  return ({document,anchor,sha256})=>{
+    const text=original(ctx,item,document,true);
+    const quote=bounded(anchor,512);
+    const digest=hash(text);
+    if (sha256!==digest || !text.includes(quote)) throw new Error('Evidence changed or anchor not found. Reopen with source_read.');
+    return {document,anchor:quote,sha256:digest};
+  };
+}
+function feedbackState(ctx,item,current) {
+  const marks=new Map();
+  function digest(name) {
+    if (!marks.has(name)) {
+      try { marks.set(name,hash(original(ctx,item,name,true))); }
+      catch { marks.set(name,null); }
+    }
+    return marks.get(name);
+  }
+  const c=item.continuity ?? taskContinuity(item,controllerClaims(ctx,item).flatMap(x=>[x.id,x.name,x.engine]));
+  const extra=new Set([...(c.other_records??[]).map(r=>r.document),...c.gaps.map(g=>g.source)]);
+  const sourceMarks=[...extra].sort().map(name=>{
+    try { return fileMark(item,name); } catch { return [name,null]; }
+  });
+  const context=hash(JSON.stringify([item.brief_file && digest(item.brief_file),c.goal,c.criteria,sourceMarks,
+    c.decisions.filter(d=>d.kind==='owner_note' || d.kind==='decision')]));
+  return {version:current.version??null,status:current.status,digest,context,check:checkCitation(ctx,item),
+    verifyTrial({store,id,folder},cited) {
+      const dir=under(ctx,item,folder);
+      const paths=cited.filter(e=>e.document.startsWith(folder+'/')).map(e=>e.document.slice(folder.length+1));
+      verifyTrialMaterial({store,id,source:dir,goal:regular(item.directory,item.files[item.brief_file]),paths});
+    }};
+}
+
+export function feedbackRead(ctx,args) {
+  const item=task(ctx,args.scope);
+  bindBoardTask(ctx.config,item);
+  return readThreads(ctx.db,args,feedbackState(ctx,item,readCurrent(ctx,args,item)));
+}
+export function recordFeedback(ctx,args,trial) {
+  // The third argument is reserved for a host call, never passed by the MCP adapter.
+  return appendFeedback(ctx.db,args,()=>{
+    const item=requireLead(ctx,args.scope,args.controller_id);
+    return feedbackState(ctx,item,readCurrent(ctx,args,item));
+  },trial);
 }
 
 // The controller's judgement is separate from the program's evidence. Recording it
@@ -204,15 +254,9 @@ export function recordDecision(ctx,args) {
   if (!['working','waiting','blocked','review','done'].includes(state)) throw new Error('Invalid assessment state.');
   if (!Array.isArray(evidence)||!evidence.length||evidence.length>8) throw new Error('Cite 1–8 task originals.');
   const stamp=changes(item);
-  const cited=evidence.map(({document,anchor,sha256})=>{
-    const text=original(ctx,item,document,true);
-    const quote=bounded(anchor,512);
-    const digest=hash(text);
-    if (sha256!==digest || !text.includes(quote)) throw new Error('Evidence changed or anchor not found. Reopen with source_read.');
-    return {document,anchor:quote,sha256:digest};
-  });
+  const cited=evidence.map(checkCitation(ctx,item));
   const current=readCurrent(ctx,{scope},item);
-  if (state==='done' && (current.status!=='current' || onHold(ctx,item))) throw new Error('A checked current delivery and a cleared hold are required for done.');
+  if (state==='done' && (current.status!=='current' || onHold(ctx,item))) throw new Error('A checked current delivery and a cleared hold are required for done. For a tested candidate awaiting acceptance, use review.');
   const revision=expected_revision+1;
   const record={revision,controller_id,state,created_at:new Date().toISOString(),
     goal:bounded(args.goal,800),acceptance:bounded(args.acceptance,1600),remaining:bounded(args.remaining,1600),
@@ -260,16 +304,18 @@ export function controllerVersions(ctx,args) {
       : 'Review evidence only. Use source_read with scope, document and sha256. Reconcile unchecked plan items with the evidence.'}};
 }
 
-export function taskSnapshot(ctx,item) {
+export function taskSnapshot(ctx,item,{compact=false}={}) {
   const {scope}=item;
   if (!diskScope(scope)) throw new Error('Expected a disk task.');
   const c=item.continuity??taskContinuity(item,controllerClaims(ctx,item).flatMap(x=>[x.id,x.name,x.engine]));
   const current=readCurrent(ctx,{scope},item);
   const statement=checkedStatement(ctx,item,current);
-  const worker_inputs=ctx.db.prepare('SELECT worker_id,name,prompt_lessons FROM workers WHERE scope=? ORDER BY started_at DESC,rowid DESC LIMIT 30').all(scope)
+  const worker_inputs=compact?[]:ctx.db.prepare('SELECT worker_id,name,prompt_lessons FROM workers WHERE scope=? ORDER BY started_at DESC,rowid DESC LIMIT 30').all(scope)
     .map(({worker_id,name,prompt_lessons})=>({worker_id,name,lessons:prompt_lessons===null?null:JSON.parse(prompt_lessons)}));
   const active=ctx.db.prepare("SELECT count(*) AS n FROM workers WHERE scope=? AND status IN ('queued','running')").get(scope).n;
-  return {scope,current,statement,active,worker_inputs,goal:c.goal??c.brief??null,assignment:c.dispatch??c.assignment??null,
+  const feedback=feedbackSummary(ctx.db,scope,()=>feedbackState(ctx,item,current));
+  const paused=!!(c.hold || item.lifecycle?.waiting || ['blocked','archived'].includes(item.lifecycle?.state));
+  return {scope,current,statement,active,worker_inputs,feedback,paused,goal:c.goal??c.brief??null,assignment:c.dispatch??c.assignment??null,
     checkpoint:c.hold??c.checkpoint??null,pending:c.pending??[],decisions:c.decisions??[],criteria:c.criteria??null,
     gaps:c.gaps??[],partial:!!c.partial};
 }

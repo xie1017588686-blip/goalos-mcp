@@ -646,6 +646,9 @@ details[open]>.sw-summary::after{transform:rotate(90deg);}
 .sw-more {width:100%;}
 .sw-more .sw-summary {padding:2px 0; font-size:12px; color:#465a70;}
 .sw-more .sw-evidence {display:block; margin-block:3px;}
+.sw-feedback .sw-note-label {flex:0 0 10em;}
+.sw-feedback[open] .sw-note-copy {display:none;}
+.sw-feedback .sw-fact-body {color:#19212c;}
 .sw-input {margin-inline:14px; border-top:1px solid #eff0f3;}
 .sw-input .sw-summary {padding:8px 0;}
 .sw-input p {margin:0 0 7px; font-size:12px;}

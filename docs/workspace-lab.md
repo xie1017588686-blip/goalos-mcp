@@ -9,6 +9,8 @@ npm run --silent lab -- --compare ../goalos-other --keep
 
 每次运行都在临时目录创建独立配置、TEST 工作区和运行记录。程序启动本地 MCP 和只读工作台，采集概览和详情，退出时关闭进程、清除临时目录。加 `--keep` 会留下目录，路径见输出的 `root`。其中 `current/observations.json` 与可选的 `compare/observations.json` 包含原始响应、提示词和本机路径，仅供本地核查。复查完可删除该次临时目录。
 
+此对照保留旧连接的完整字段。另用 `node --experimental-sqlite --test test/focus*.test.mjs test/feedback-view.test.mjs` 验证[短入口和试用反馈](controller-focus.md)。
+
 ## 怎么看结果
 
 - 三份工单分别核查原始日期、展厅交接、报价。固定程序记录工位收到的规则，依次提交两份预写稿。两稿之间加入一次 Owner 变更和一次退修。再写入 500 行记录，关闭 MCP，重新启动并换主控。报价首稿在提交后被改动，用来检查文件指纹。
@@ -21,6 +23,6 @@ npm run --silent lab -- --compare ../goalos-other --keep
 
 `handoff` 和 `claim_controller` 对磁盘工单返回 `continuity`。其中 `brief` 指向任务书，`assignment` 给出可识别的最早定向留言，`decisions` 和 `reviews` 摘录变更、Owner 留言及以往反馈。定向留言可能是询问，历史问题可能已经解决。对照当前要求、原稿和回执后再裁决。用 `handoff({scope, document})` 打开具体原件，用 `return_receipts` 指定交件复核文件。
 
-任务书最多扫描 8 KiB，留言板和过程各扫描 128 KiB，超出时读首尾。变更和反馈各最多展示四条。长历史会优先保留可查到的早期退修，并从同一留言板的关联回执补充反馈。看见 `partial`、原文冲突或缺项就回查原件。历史缺失时不能靠后续留言推定原派单。未识别的自由文本也可能漏掉。
+交接摘要扫描每份工作文档时有 4 MiB 和 10 万行的上限，超出时读首尾。变更和反馈各最多展示四条。长历史会优先保留可查到的早期退修，并从同一留言板的关联回执补充反馈。看见 `partial`、原文冲突或缺项就回查原件。历史缺失时不能靠后续留言推定原派单。未识别的自由文本也可能漏掉。
 
 内置主控指导单独提供。主控连接中的 `controller_rules` 为项目和额外配置的规则正文合计分配 6144 字节，`skills_loaded` 标记截断。项目本地可用 `.goalos/skills/controller.md` 和 `.goalos/skills/executor.md` 分开存放两种角色的规则。只读连接及浏览器不加载额外配置的个人规则。浏览器概览仅展示项目本地规则摘要。规则与摘录不会自动授权、改写历史、判定通过或创建新派单。

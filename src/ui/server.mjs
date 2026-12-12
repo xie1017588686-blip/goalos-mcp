@@ -9,7 +9,7 @@ import { isPathInside, resolveProject, workspaceRoots } from '../config.mjs';
 import { stopWorker } from '../runner.mjs';
 import { claimController, readHandoff } from '../handoff.mjs';
 import { discoverWorkspace } from '../workspace.mjs';
-import { buildInfo } from '../navigation.mjs';
+import { buildInfo, openDecisionEvidence } from '../navigation.mjs';
 import { readPublished } from '../deliverables.mjs';
 import { workerSkillAudit } from '../skills.mjs';
 import { lessonTitles } from './navigation-data.mjs';

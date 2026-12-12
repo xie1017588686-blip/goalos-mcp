@@ -12,7 +12,7 @@
   },
   "scripts": {
     "start": "node --experimental-sqlite ./bin/goalos-mcp.mjs",
-    "controller": "node --experimental-sqlite ./bin/goalos-mcp.mjs --controller",
+    "controller": "node --experimental-sqlite ./bin/goalos-mcp.mjs --controller --focus",
     "ui": "node --experimental-sqlite ./bin/goalos-mcp.mjs --ui",
     "lab": "node --experimental-sqlite ./scripts/workspace-lab.mjs",
     "trial": "node ./bin/goalos-trial.mjs",

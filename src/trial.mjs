@@ -191,3 +191,14 @@ export async function trialRound({store,id,to}, receive) {
   const {receipt}=observeTrial({store,token,session:to,status,proof,message});
   return {receipt,...trialFeedback({store,id,receipt})};
 }
+
+// Link the trusted host's receipt to a specific export under the current task.
+// This is deliberately unavailable as a tool accepting arbitrary vault paths.
+export function verifyTrialMaterial({store,id,source,goal,paths}) {
+  const dir=root(store);
+  const submitted=record(dir,id,'submission');
+  const input=record(dir,submitted.input,'input');
+  if (hash(read(goal))!==input.goal || !paths?.some(p=>submitted.files.some(f=>!f.empty && f.path===p))
+      || changes(submitted.files,snapshot(dir,source,true)).length)
+    throw Error('Trial goal or files differ from this task. Cite a matching export.');
+}

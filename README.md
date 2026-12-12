@@ -14,7 +14,7 @@ GoalOS 把本地 Markdown 工作区接到 MCP 和浏览器。工位照常签收�
 
 讨论想法时可以先查原件、比较方案，按授权做小样。主控说明哪些证据会改变建议，向你确认会影响交付的取舍。范围和验收确定后，主控在授权内推进、核验和返工。其他值得保留的方向在原过程里记下重看条件。任务授权和工位执行方式沿用原设置。
 
-内置主控的启动和交接共用同一段指导。待审经验可在 `handoff(scope)` 和 `claim_controller` 查看，`board_wait` 和已启用的聊天回传仍会通知新草案。日常读板、查原件和收件不再重复附带草案。常规建议留到验收或复盘，是否采纳及生效范围仍由 Owner 决定。
+新版主控默认从[短入口与试用反馈](docs/controller-focus.md)接手。按需展开项目方法、经验和交接原件。手写的旧命令只带 `--controller` 时保留完整简报。用 `handoff(scope, view="full")` 查看待审经验。`board_wait` 和已启用的聊天回传仍会通知新草案。日常读板、查原件和收件不再重复附带草案。常规建议留到验收或复盘，是否采纳及生效范围仍由 Owner 决定。
 
 复杂任务先商定使用场景、必须满足的条件和可观察的结果，再用小样检验标准能否识别表面合格的失败，也给不同的可行解法留出空间。主控在授权内可补充保护原目标所必需的检查、记录依据并自主返修。可选优化不阻断交付，改变目标或投入规模须有明确授权。主控按证据说明已验证的用途、缺口和下一步。这些判断由主控作出。
 
@@ -48,7 +48,7 @@ node --experimental-sqlite bin/goalos-mcp.mjs new-task 示例项目 新任务 --
   "mcpServers": {
     "goalos-mcp": {
       "command": "node",
-      "args": ["--experimental-sqlite", "/absolute/path/to/goalos-mcp/bin/goalos-mcp.mjs", "--controller", "--ui", "--port", "0"]
+      "args": ["--experimental-sqlite", "/absolute/path/to/goalos-mcp/bin/goalos-mcp.mjs", "--controller", "--focus", "--ui", "--port", "0"]
     }
   }
 }
