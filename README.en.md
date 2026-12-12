@@ -4,6 +4,12 @@
 
 A local Markdown workbench for MCP clients and human readers. Workers acknowledge assignments and submit files on the original board. The overview links each delivery to its receipts and review. The collaboration graph follows actual addressed messages.
 
+## Controller handoff
+
+During discovery the controller checks original sources, compares viable alternatives and runs authorized prototypes. It surfaces decisions that change the outcome. Once scope and acceptance criteria are agreed, it works and reviews within that authority. A promising alternative can stay in the existing progress notes with a reason to revisit it. Worker execution and permissions are unchanged.
+
+Startup and takeover use the same built-in controller brief. Full `handoff(scope)` and `claim_controller` responses include pending lessons. New drafts still reach `board_wait` and configured chat notifications. Routine board, document and receipt reads omit repeated drafts. Defer ordinary suggestions to review and wait for explicit Owner approval of the lesson and its scope.
+
 ## Start
 
 Requires Node.js 22.5 or newer. No external npm dependencies. Choose either initialization path to create `~/.goalos/config.json` (both support `--dry-run` preview):

@@ -6,6 +6,7 @@ import { refreshBoardConfig } from './config.mjs';
 import { claimController, parkHandoff, readHandoff } from './handoff.mjs';
 import { queryLearning, recordLearning } from './learning.mjs';
 import { dispatchWorker, getWorkerStatus } from './runner.mjs';
+import { controllerBrief } from './skills.mjs';
 import { setTaskLifecycle } from './task-lifecycle.mjs';
 import { createTaskScaffold, initWorkspace } from './workspace-init.mjs';
 import { diskScope } from './workspace.mjs';
@@ -275,7 +276,7 @@ const CONTROLLER_TOOLS = [
   },
   {
     name: 'learning_trigger',
-    description: 'Trigger an asynchronous read-only background learning pass for a scope (use when the user corrects or redirects mid-task in chat, or after a major pitfall). Never blocks active work; results return via pending_learning_reviews.',
+    description: 'Start a read-only background review after a major pitfall. Skip if record_progress already requested learning for the same correction. Check pending drafts with handoff or board_wait.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -444,7 +445,10 @@ export async function runMcpServer(ctx, { controllerMode = false, workerProof, i
       reply.result = {
         protocolVersion: '2025-06-18',
         capabilities: { tools: {} },
-        ...(controllerMode && !worker ? {instructions: 'When assigned as controller, use handoff then claim_controller and follow the returned controller_brief before dispatch.'} : {}),
+        ...(controllerMode && !worker ? { instructions: [
+          'When acting as GoalOS controller, discussion alone does not authorize a takeover or dispatch. Before dispatch, use handoff, claim_controller if needed, and follow controller_brief.',
+          controllerBrief(ctx.config),
+        ].filter(Boolean).join('\n') } : {}),
         serverInfo: { name: 'goalos-mcp', version: '0.5.5' },
       };
     } else if (method === 'ping') {
@@ -471,10 +475,11 @@ export async function runMcpServer(ctx, { controllerMode = false, workerProof, i
           if (worker && toolName === 'board_post') result = postWorkerMessage(ctx, workerProof, args);
           else if (worker && toolName === 'record_progress') result = recordProgress(ctx, { ...args, sender: worker.name, learn_from_correction: false });
           else result = await tool.run(ctx, args);
-          if (controllerMode && !worker && result && typeof result === 'object' && !Array.isArray(result)
-              && !result.pending_learning_reviews && toolName !== 'workspace_init') {
-            const targetScope = params?.arguments?.scope ?? result.scope;
-            const pending = targetScope ? getPendingLearningPayload(ctx, targetScope) : null;
+          // Recover pending drafts on takeover. board_wait already reports fresh drafts once.
+          // Routine reads, worker updates and submission receipts stay focused on the active task.
+          if (controllerMode && !worker && result?.scope &&
+              (toolName === 'claim_controller' || (toolName === 'handoff' && !args.document))) {
+            const pending = getPendingLearningPayload(ctx, result.scope);
             if (pending) result = { ...result, pending_learning_reviews: pending };
           }
           reply.result = { content: [{ type: 'text', text: JSON.stringify(result) }] };

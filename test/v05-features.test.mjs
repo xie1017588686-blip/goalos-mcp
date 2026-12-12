@@ -296,7 +296,8 @@ if (mode === 'none') {
   const woken = await waitBoard(ctx, { scope: task.scope, since: posted.head_seq, timeout_sec: 5, poll_ms: 50 });
   assert.equal(woken.status, 'learning_review_ready');
   assert.equal(woken.pending_learning_reviews.count, 1);
-  assert.match(woken.pending_learning_reviews.instruction, /绝不中断当前任务主线/);
+  assert.match(woken.pending_learning_reviews.instruction, /留到验收或复盘/);
+  assert.match(woken.pending_learning_reviews.instruction, /明确决定后调用 learning_review/);
   const cand = woken.pending_learning_reviews.items[0];
   assert.equal(cand.pattern, '交付前打开真实产物核对全部字段');
   assert.equal(cand.suggested_scope, 'project');
@@ -304,9 +305,17 @@ if (mode === 'none') {
   // Verify candidate is NOT silently inserted into verified learnings before human approval!
   assert.equal(queryLearning(ctx, { scope: task.scope }).count, 0);
 
-  // 2. MCP stdio controller call automatically carries pending_learning_reviews until reviewed
+  // 2. A new controller can still recover the draft. Routine reads don't replay it.
+  const request = (id, name, args = {}) => ({
+    jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: { scope: task.scope, ...args } },
+  });
   const mcpReq = [
-    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'handoff', arguments: { scope: task.scope } } },
+    request(1, 'handoff'),
+    request(2, 'claim_controller', { engine: 'test' }),
+    request(3, 'board_read'),
+    request(4, 'handoff', { document: task.board_file }),
+    request(5, 'return_receipts'),
+    request(6, 'handoff'),
   ];
   const cli = spawnSync(process.execPath, [...process.execArgv, cliPath, '--config', cfgPath, '--controller'], {
     input: mcpReq.map(r => JSON.stringify(r)).join('\n') + '\n',
@@ -315,9 +324,17 @@ if (mode === 'none') {
     windowsHide: true,
   });
   assert.equal(cli.status, 0, cli.stderr);
-  const mcpReply = JSON.parse(JSON.parse(cli.stdout.trim()).result.content[0].text);
-  assert.equal(mcpReply.pending_learning_reviews.count, 1);
-  assert.match(mcpReply.pending_learning_reviews.instruction, /顺便向用户发起一个简洁提问/);
+  const [received, takeover, boardRead, document, receipts, reopened] = cli.stdout.trim().split(/\r?\n/).map(line => {
+    const { result } = JSON.parse(line);
+    assert.equal(result.isError, undefined, line);
+    return JSON.parse(result.content[0].text);
+  });
+  for (const view of [received, takeover, reopened]) {
+    assert.equal(view.pending_learning_reviews.items[0].candidate_id, cand.candidate_id);
+    assert.equal(view.pending_learning_reviews.instruction, woken.pending_learning_reviews.instruction);
+  }
+  for (const view of [boardRead, document, receipts]) assert.equal(view.pending_learning_reviews, undefined);
+  assert.equal(queryLearning(ctx, { scope: task.scope }).count, 0);
 
   // 3. Workbench UI Learning API + visual toggles (idleObserver + enabled) + review action
   const { server, url } = await createUiServer(ctx, { port: 0 });

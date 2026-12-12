@@ -389,9 +389,9 @@ function executeLearnerProcess(ctx, engineDef, cwd, scope, prompt, timeoutMs = 9
 
 export function buildReviewInstruction(lang, count) {
   if (lang === 'en') {
-    return `Background auto-learning extracted ${count} pending lesson candidate(s). If a task is currently in progress, DO NOT interrupt the active task—instead, casually ask the user at the end of your reply (using a question prompt/options if available). Clearly state: (1) what problem/pitfall this lesson prevents, (2) recommended scope (task / project / common), and (3) your own assessment. Let the user decide to approve (with final scope), revise, or reject, then call learning_review.`;
+    return `${count} pending lesson draft(s). Check any risk to the current result now. Ask only if an Owner decision changes the work. Continue independent work. Keep other drafts for review at delivery or retrospective. Avoid repeating requests. Explain the risk, recommendation and scope. Use learning_review only after an explicit Owner decision, including scope for approval.`;
   }
-  return `后台自动学习已产出 ${count} 条待确认经验草案。如果当前有正在进行的任务，请绝不中断当前任务主线，而是在本轮回复末尾顺便向用户发起一个简洁提问（若支持交互式提问工具可直接发提问，否则在末尾给出清晰选项）。提问中请简明写清：① 这条经验用来防什么坑/改善什么问题；② 建议生效范围（task 本任务 / project 本项目 / common 通用）；③ 你结合上下文读完后的判断；请用户拍板「采纳（并确认范围）/ 修改 / 作废」，确认后立即调用 learning_review 落盘。`;
+  return `有 ${count} 条待审经验草案。立即核实影响本次成果的风险，仅在需要 Owner 决策且答案会改变当前工作时提问。其余留到验收或复盘集中审议，不重复追问，继续独立可做的工作。说明风险、建议与范围。仅在 Owner 明确决定后调用 learning_review，采纳须确认生效范围。`;
 }
 
 export function getPendingLearningPayload(ctx, scope, { onlyUnnotified = false, markNotified = false } = {}) {

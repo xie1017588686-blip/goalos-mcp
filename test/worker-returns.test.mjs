@@ -24,6 +24,7 @@ const sendScript = `
   const submission = { scope, kind: 'submission', text: ${JSON.stringify(original)}, artifact_path: 'draft.md' };
   const call = (id, name, args) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
   const requests = [
+    { jsonrpc: '2.0', id: 0, method: 'initialize' },
     call(1, 'board_post', { ...submission, worker_id: 'wrk_spoof' }),
     call(2, 'board_post', { ...submission, artifact_path: '../outside.md' }),
     call(3, 'board_post', submission),
@@ -99,7 +100,8 @@ test('an already queued notice is not replayed when a successor receives and rev
   assert.ok(first.original.post_text.startsWith(original));
   assert.equal(readBoard(ctx, { scope, since: first.original.seq - 1, limit: 1 }).messages[0].kind, 'submission');
   await until(() => !ctx.activeProcesses.size);
-  const replies = readFileSync(path.join(dir, 'worker-mcp.json'), 'utf8').trim().split('\n').map(line => JSON.parse(line).result);
+  const [init, ...replies] = readFileSync(path.join(dir, 'worker-mcp.json'), 'utf8').trim().split('\n').map(line => JSON.parse(line).result);
+  assert.equal(init.instructions, undefined);
   assert.deepEqual(replies.map(reply => Boolean(reply.isError)), [true, true, false, false, true]);
   const [newPost, retry] = replies.slice(2, 4).map(reply => JSON.parse(reply.content[0].text));
   assert.equal(newPost.submission_id, retry.submission_id);

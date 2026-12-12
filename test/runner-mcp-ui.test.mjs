@@ -11,6 +11,7 @@ import { stageCleanup } from '../src/cleanup.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { claimController, parkHandoff } from '../src/handoff.mjs';
 import { dispatchWorker, getWorkerStatus, stopWorker } from '../src/runner.mjs';
+import { resolveRoleSkills } from '../src/skills.mjs';
 import { createUiServer } from '../src/ui.mjs';
 import { createFixture, lesson, scope } from './fixtures.mjs';
 
@@ -326,6 +327,42 @@ function toolData(result) {
   assert.equal(result.content[0].type, 'text');
   return JSON.parse(result.content[0].text);
 }
+
+test('controller guidance is available before a task exists and survives a handoff without claiming work', t => {
+  const fixture = createFixture(t);
+  const init = { method: 'initialize' };
+  const [started, snapshot] = runStdio(fixture, ['--controller'], [init, callTool('handoff', { scope })]);
+  const { controller_brief: brief, controller, active_workers } = toolData(snapshot);
+  assert.equal(controller, null);
+  assert.deepEqual(active_workers, []);
+  assert.ok(started.instructions.includes(brief));
+  assert.match(brief, /讨论想法不等于派单/);
+  assert.match(brief, /反证/);
+  assert.match(brief, /只暂停依赖答案的部分/);
+  assert.match(brief, /重看条件/);
+  assert.match(brief, /record_progress/);
+  assert.equal(runStdio(fixture, [], [init])[0].instructions, undefined);
+
+  const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
+  config.skills = { useBuiltin: false };
+  writeFileSync(fixture.configPath, JSON.stringify(config));
+  const [custom, fallback] = runStdio(fixture, ['--controller'], [init, callTool('handoff', { scope })]);
+  assert.equal(toolData(fallback).controller_brief, null);
+  assert.ok(!custom.instructions.includes(brief));
+});
+
+test('the controller fits the built-in budget alongside a short project override', t => {
+  const { projectRoot, openContext } = createFixture(t);
+  const folder = path.join(projectRoot, '.goalos', 'skills');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(folder, 'controller.md'), 'Keep the submitted source intact.');
+  const { config } = openContext();
+  const rules = resolveRoleSkills(config, { role: 'controller', projectDir: projectRoot });
+  assert.deepEqual(rules.sources.map(s => s.tier), ['builtin', 'project']);
+  assert.ok(rules.sources.every(s => !s.truncated));
+  assert.ok(rules.text.endsWith('Keep the submitted source intact.'));
+  assert.ok(Buffer.byteLength(rules.text) <= 6144);
+});
 
 test('MCP stdio defaults to read-only tools and refuses controller writes', t => {
   const fixture = createFixture(t);
