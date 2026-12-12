@@ -20,6 +20,7 @@ function parseFlags(argv) {
   let configPath;
   let controllerMode = process.env.GOALOS_MODE === 'controller';
   let uiMode = false;
+  let focusMode = false;
   let uiReadOnly = false;
   let port;
   const positional = [];
@@ -30,6 +31,8 @@ function parseFlags(argv) {
       configPath = argv[++i];
     } else if (arg === '--controller') {
       controllerMode = true;
+    } else if (arg === '--focus') {
+      focusMode = true;
     } else if (arg === '--ui') {
       uiMode = true;
     } else if (arg === '--read-only') {
@@ -42,7 +45,7 @@ function parseFlags(argv) {
       positional.push(arg);
     }
   }
-  return { configPath, controllerMode, uiMode, uiReadOnly, port, positional };
+  return { configPath, controllerMode, focusMode, uiMode, uiReadOnly, port, positional };
 }
 
 function parseJsonArg(value) {
@@ -54,7 +57,7 @@ function printHelp() {
   console.log(`goalos-mcp v0.5.5
 
 Usage:
-  goalos-mcp [--config <path>] [--controller]               Start MCP stdio server
+  goalos-mcp [--config <path>] [--controller [--focus]]     Start MCP with an optional short controller entry
   goalos-mcp --ui [--read-only] [--port <n>]               Start local workbench (127.0.0.1)
   goalos-mcp --controller --ui [--port <n>]               Start controller MCP and its workbench together
   goalos-mcp init [--dir <path> | --bind <path>] [--lang zh|en] [--task-dir <rel>] [--dry-run] [--force]
@@ -100,7 +103,7 @@ function readSubFlags(args) {
 }
 
 async function main() {
-  const { configPath, controllerMode, uiMode, uiReadOnly, port, positional } = parseFlags(process.argv.slice(2));
+  const { configPath, controllerMode, focusMode, uiMode, uiReadOnly, port, positional } = parseFlags(process.argv.slice(2));
   const [command, rawArg] = positional;
   const workerProof = process.env.GOALOS_WORKER_RETURN_PROOF;
   if (workerProof && command && !['board-post', 'board-read', 'help'].includes(command)) {
@@ -197,7 +200,7 @@ async function main() {
     }
     console.error(address);
     try {
-      await runMcpServer(ctx, { controllerMode });
+      await runMcpServer(ctx, { controllerMode, focusMode });
       // Keep the database open while already dispatched workers finish.
       while (ctx.activeProcesses.size) await new Promise(resolve => setTimeout(resolve, 100));
     } finally {
@@ -212,7 +215,7 @@ async function main() {
 
   if (!command) {
     try {
-      await runMcpServer(ctx, { controllerMode });
+      await runMcpServer(ctx, { controllerMode, focusMode });
     } finally {
       ctx.close();
     }

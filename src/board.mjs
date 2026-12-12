@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { getPendingLearningPayload, isAcceptanceMessage, triggerAutoLearning } from './auto-learn.mjs';
 import { ensureRuntimeLayout, isPathInside, preferredLayoutFile, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 import { securePath, fileText } from './ui/fs-api.mjs';
+import { artifactInTask, artifactStatus, verdictPattern, verdictState } from './review-evidence.mjs';
 import { confirmSubmission, deliverWorkerReturns, makeSubmissionId, receiveWorkerReturn, reserveSubmission, requireCurrentChat, workerReturnIdentity, workerReturnReceipts } from './worker-returns.mjs';
 
 function diskBoard(ctx, scope, write = false, processNote = false) {
@@ -31,9 +32,12 @@ function appendNote(target,sender,body, { createdAt = new Date().toISOString(), 
 const postMarker = /^<!-- goalos:post ([A-Za-z0-9_-]+) -->$/;
 
 export function diskBoardPosts(lines) {
-  const posts = new Map();
-  for (const [index, line] of lines.entries()) {
-    const marker = line.match(postMarker);
+  // A submitted Markdown body can quote another complete post. The enclosing
+  // footer is written last; skip its whole body before looking for earlier
+  // records, so a quoted receipt never becomes an independent verdict.
+  const posts = [];
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const marker = lines[index].match(postMarker);
     if (!marker) continue;
     try {
       const { body_lines, body_sha256, ...fields } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8'));
@@ -42,35 +46,30 @@ export function diskBoardPosts(lines) {
       if (lines[start - 1] !== fields.created_at + ' · ' + fields.sender) continue;
       const body = lines.slice(start, index).join('\n');
       if (createHash('sha256').update(body).digest('hex') !== body_sha256) continue;
-      posts.set(start, { ...fields, post_text: body });
+      posts.push([start, { ...fields, post_text: body }]);
+      index = start - 1;
     } catch {
       // Raw Markdown precedes structured posts and can contain arbitrary text.
     }
   }
-  return posts;
+  return new Map(posts.reverse());
+}
+
+export function controllerClaims(ctx, item) {
+  const seats = new Map((item.workers ?? []).map(w => [w.worker_id, w.name]));
+  return ctx.db.prepare(`SELECT b.sender, b.text, b.created_at, w.name AS seat FROM board_messages b
+    LEFT JOIN workers w ON w.worker_id=b.sender AND w.scope=b.scope
+    WHERE b.scope=? AND b.kind='controller_claim' ORDER BY b.seq`)
+    .all(item.scope).map(row => {
+      const engine = row.text.match(/^(?:Controller claimed by (.+?) \(|(.+?)（)/u)?.slice(1).find(Boolean);
+      return { time: row.created_at, id: row.sender, engine, name: seats.get(row.sender) ?? row.seat ?? engine };
+    });
 }
 
 function boardLines(file) {
   const lines = fileText(file, Infinity).split(/\r?\n/);
   if (!lines.at(-1)) lines.pop();
   return lines;
-}
-
-function artifactInTask(directory, artifactPath) {
-  if (typeof artifactPath !== 'string' || !artifactPath.trim()) throw new Error('Expected a task artifact path.');
-  const candidate = securePath([directory], path.resolve(directory, artifactPath));
-  const fd = openSync(candidate, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1) throw new Error('Expected a regular, unshared task artifact.');
-    const hash = createHash('sha256');
-    const chunk = Buffer.alloc(64 * 1024);
-    let length;
-    while ((length = readSync(fd, chunk)) > 0) hash.update(chunk.subarray(0, length));
-    const after = fstatSync(fd);
-    if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw new Error('Artifact changed while it was read.');
-    return { path: candidate, sha: hash.digest('hex') };
-  } finally { closeSync(fd); }
 }
 
 export function postWorkerMessage(ctx, proof, args) {
@@ -88,13 +87,19 @@ export function postWorkerMessage(ctx, proof, args) {
   }, { workerBoard: worker.source_board });
 }
 
-export function recordProgress(ctx,{scope,sender,text,phase,learn_from_correction = false}) {
+export function recordProgress(ctx,{scope,sender,text,phase,learn_from_correction = false}, {worker=false} = {}) {
   validateScope(scope);
   if(!diskScope(scope) || typeof text!=='string' || !text.trim() || typeof sender!=='string' || !sender.trim())throw new Error('Expected a disk task, author and work note.');
+  // A progress entry has a signed header, but unlike a board post no footer.
+  // Require quotes for pasted signatures rather than letting a worker start
+  // what would look like a second, controller-authored entry.
+  if (worker && /^[ \t]*(?:#{1,6}\s+)?\d{4}-\d\d-\d\dT\S+\s+·\s+.+$/mu.test(text)) {
+    throw new Error('Quote embedded progress signatures with a Markdown > prefix.');
+  }
   const target=diskBoard(ctx,scope,true,true);
   const state = phase ?? 'update';
   if (!['update','working','waiting','blocked','recovered','review'].includes(state)) throw new Error('Invalid progress phase.');
-  appendNote(target,sender,'<!-- goalos:phase '+state+' -->\n'+text.trim());
+  appendNote(target,sender,(worker ? '<!-- goalos:actor worker -->\n' : '')+'<!-- goalos:phase '+state+' -->\n'+text.trim());
   if (learn_from_correction === true) {
     try {
       const {status, run_id, reason} = triggerAutoLearning(ctx, {
@@ -119,6 +124,16 @@ function computeArtifactSha(config, project, candidatePath) {
   }
   const sha256 = createHash('sha256').update(readFileSync(abs)).digest('hex');
   return { abs, sha256 };
+}
+
+function approvesSubmission(outcome, text) {
+  if (outcome) return outcome === 'accepted';
+  // The receipt reader evaluates the review body, the legacy board reader also sees individual lines.
+  const accepted = line => {
+    const verdict = line.match(verdictPattern);
+    return verdict && verdictState(verdict[1]) === 'accepted';
+  };
+  return accepted(text) || text.split(/\r?\n/).some(accepted);
 }
 
 export function postMessage(ctx, {
@@ -154,6 +169,14 @@ export function postMessage(ctx, {
       const [receipt] = workerReturnReceipts(ctx, { scope, submission_id });
       if (!receipt || receipt.delivery_state === 'board_write_unknown' || (worker_id && worker_id !== receipt.worker_id)) {
         throw new Error('Review does not match a confirmed submission in this scope.');
+      }
+      if (approvesSubmission(review_outcome, text)) {
+        const [submission] = inspectReturnReceipts(ctx, { scope, submission_id }).receipts;
+        if (!submission?.original) throw new Error('Cannot locate the original submission on this task board.');
+        const status = submission.artifact_status;
+        if (status !== 'match' && status !== 'text') {
+          throw new Error(`Cannot accept this submission. The original artifact is ${status}. Verify the original or request a new submission.`);
+        }
       }
       worker_id = receipt.worker_id;
     }
@@ -282,25 +305,41 @@ function isOriginalSubmission(post, receipt, target) {
     && post.board_path === target && receipt.board_path === target;
 }
 
-export function readReturnReceipts(ctx, args, knownItem) {
+export function readReturnReceipts(ctx, args, knownItem, { submissionIds } = {}) {
   validateScope(args.scope);
   if (!diskScope(args.scope)) return { scope: args.scope, receipts: [] };
   const item = knownItem ?? findWorkspaceItem(ctx.config, args.scope);
   if (!item.directory || item.scope !== args.scope) throw new Error('Unknown task board.');
-  const receipts = workerReturnReceipts(ctx, args);
+  // A registered multi-file delivery can predate the latest 100 submissions.
+  // Use an internal ID list, never an unbounded request from a board reader.
+  const receipts = submissionIds
+    ? submissionIds.flatMap(submission_id => workerReturnReceipts(ctx, { ...args, submission_id }))
+    : workerReturnReceipts(ctx, args);
   const candidate = path.join(item.directory, item.board_file ?? preferredLayoutFile(ctx.config, 'board'));
   const target = receipts.length && existsSync(candidate) ? diskBoard(ctx, args.scope) : null;
   const posts = target ? diskBoardPosts(boardLines(target)) : new Map();
+  const bySubmission = new Map(receipts.map(row => [row.submission_id, []]));
+  for (const entry of posts) bySubmission.get(entry[1].submission_id)?.push(entry);
   return {
     scope: args.scope, receipts: receipts.map(receipt => {
-      const events = [...posts.entries()].filter(([, post]) =>
-        post.submission_id === receipt.submission_id && post.worker_id === receipt.worker_id);
+      const events = bySubmission.get(receipt.submission_id).filter(([, post]) => post.worker_id === receipt.worker_id);
       const original = events.find(([, post]) => isOriginalSubmission(post, receipt, target));
       const reviews = events.filter(([, post]) => post.kind === 'review')
         .map(([line, post]) => ({ ...post, seq: line + 1 }));
       return { ...receipt, original: original ? { ...original[1], seq: original[0] + 1 } : null, reviews };
     }),
   };
+}
+
+// Only an explicit single-submission lookup or decision should read the file.
+// Notification delivery, receipt lists and handoff can contain many historical versions.
+export function inspectReturnReceipts(ctx, args) {
+  const result = readReturnReceipts(ctx, args);
+  if (args.submission_id && result.receipts.length) {
+    const [receipt] = result.receipts;
+    receipt.artifact_status = artifactStatus(path.dirname(receipt.board_path), receipt.original);
+  }
+  return result;
 }
 
 export function sendBoardReturns(ctx, options) {

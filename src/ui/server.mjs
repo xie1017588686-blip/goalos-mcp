@@ -9,6 +9,10 @@ import { isPathInside, resolveProject, workspaceRoots } from '../config.mjs';
 import { stopWorker } from '../runner.mjs';
 import { claimController, readHandoff } from '../handoff.mjs';
 import { discoverWorkspace } from '../workspace.mjs';
+import { buildInfo, openDecisionEvidence } from '../navigation.mjs';
+import { readPublished } from '../deliverables.mjs';
+import { workerSkillAudit } from '../skills.mjs';
+import { lessonTitles } from './navigation-data.mjs';
 import { launchWatcher, watchHealth } from '../watch-service.mjs';
 import { readActivity } from '../task-activity.mjs';
 import { enrichWorkspaceProjects } from '../task-lifecycle.mjs';
@@ -28,6 +32,7 @@ const STATIC = {
   '/portraits-team.webp': ['portraits-team.webp', 'image/webp'],
   '/board-events.mjs': ['board-events.mjs', 'text/javascript'],
   '/overview.js':['overview.js','text/javascript'],
+  '/navigation-view.js':['navigation-view.js','text/javascript'],
   '/activity.js': ['activity.js','text/javascript'],
   '/collaboration-view.js': ['collaboration-view.js', 'text/javascript'],
   '/relationship-graph.js': ['relationship-graph.js', 'text/javascript'],
@@ -231,9 +236,22 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
         return res.end(source);
       }
       if (pathname === '/api/snapshot') return json(res, collect());
-      if (pathname === '/api/learning/overview') return json(res, collectLearningOverview(ctx, { scope: searchParams.get('scope'), readOnly }));
+      if (pathname === '/api/learning/overview') return json(res, collectLearningOverview(ctx, { scope: searchParams.get('scope'), readOnly, filter:searchParams.get('filter'), offset:Number(searchParams.get('offset')) }));
       if(ctx.config.workspaceView && pathname==='/api/watcher')return json(res,{...watchHealth(ctx),readOnly});
+      if (ctx.config.workspaceView && pathname === '/api/workspace/citation') {
+        return json(res,openDecisionEvidence(ctx,{
+          scope:searchParams.get('scope'), document:searchParams.get('path'),
+          sha256:searchParams.get('sha256'), offset:Number(searchParams.get('offset')),
+        }));
+      }
+      if (ctx.config.workspaceView && pathname === '/api/workspace/published') {
+        return json(res,readPublished(ctx, {
+          scope:searchParams.get('scope'), version:searchParams.get('version'), path:searchParams.get('path'),
+          offset:Number(searchParams.get('offset')), limit:16000,
+        }));
+      }
       if (ctx.config.workspaceView && pathname === '/api/workspace/events') {
+        const view = searchParams.get('view');
         const scope = searchParams.get('scope');
         const document = searchParams.get('document');
         const anchor = searchParams.get('anchor');
@@ -243,24 +261,34 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
           const task = scope ? tasks.find(t => t.scope === scope) : tasks.find(t => t.active) ?? tasks[0];
           setWatchedDirectory(task?.dir);
           const item = task ? taskInfo(task.scope) : null;
+          const audits = item && view === 'overview' ? workerSkillAudit(ctx,item.scope) : [];
+          const titles = item && view === 'overview' ? lessonTitles(ctx,item) : undefined;
           if (item) item.collaboration = readCollaboration(ctx, item);
           let text = null;
           if (document && item?.files && Object.hasOwn(item.files, document)) {
             const file = securePath([item.directory, ...workspaceRoots(ctx.config)], item.files[document]);
-            if (anchor && lstatSync(file).size > TEXT_LIMIT) {
-              const original = fileText(file, EVIDENCE_TEXT_LIMIT, 'tail');
-              const found = original.lastIndexOf(anchor);
-              if (found >= 0) {
-                const start = Math.max(0, found - 6000);
-                const end = found + anchor.length + 6000;
-                text = (start ? '…\n' : '') + original.slice(start, end) + (end < original.length ? '\n…' : '');
-              } else text = original.slice(-TEXT_LIMIT);
-            } else text = fileText(file);
+            const size = lstatSync(file).size;
+            if (size <= TEXT_LIMIT) text = fileText(file);
+            else if (!anchor) text = fileText(file, TEXT_LIMIT, 'head') + '\n…';
+            else {
+              // Handoff notes can also refer to the beginning of a long log.
+              let original = fileText(file, EVIDENCE_TEXT_LIMIT, 'tail');
+              let found = original.lastIndexOf(anchor);
+              if (found < 0 && size > EVIDENCE_TEXT_LIMIT) {
+                original = fileText(file, EVIDENCE_TEXT_LIMIT, 'head');
+                found = original.lastIndexOf(anchor);
+              }
+              const start = Math.max(0, found - 6000);
+              const end = found < 0 ? TEXT_LIMIT : found + anchor.length + 6000;
+              text = (start ? '…\n' : '') + original.slice(start, end) + (end < original.length ? '\n…' : '');
+            }
           }
           return {
-            projects, item: panelSnapshot(item, searchParams.get('view')), text, lang: ctx.config.lang, readOnly,
+            build:buildInfo(), projects:projects.map(({dir,readme,tasks,...project})=>({
+              ...project, tasks:tasks.map(({dir,...task})=>task),
+            })),
+            item: panelSnapshot(item, view, audits, titles), text, lang: ctx.config.lang, readOnly,
             learning: learningBadge(ctx, task?.scope), needsInit: Boolean(ctx.config.needsInit),
-            configPath: ctx.config.configPath, workspaceRoot: ctx.config.workspaceRoot,
           };
         };
         let observer, timer, directory;

@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { actOnReturn, recordProgress, postMessage, readBoard, readReturnReceipts, sendBoardReturns } from '../src/board.mjs';
+import { actOnReturn, recordProgress, postMessage, postWorkerMessage, readBoard, readReturnReceipts, sendBoardReturns } from '../src/board.mjs';
 import { claimController, readHandoff } from '../src/handoff.mjs';
 import { dispatchWorker, getWorkerStatus } from '../src/runner.mjs';
-import { attachChat, chatForScope, codexQueueHost } from '../src/worker-returns.mjs';
+import { attachChat, bindWorkerReturn, chatForScope, codexQueueHost } from '../src/worker-returns.mjs';
+import { getToolCatalog } from '../src/mcp.mjs';
+import { panelSnapshot, readCollaboration } from '../src/ui/collaboration-data.mjs';
 import { readActivity } from '../src/task-activity.mjs';
 import { createFixture } from './fixtures.mjs';
 
@@ -24,6 +26,7 @@ const sendScript = `
   const submission = { scope, kind: 'submission', text: ${JSON.stringify(original)}, artifact_path: 'draft.md' };
   const call = (id, name, args) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
   const requests = [
+    { jsonrpc: '2.0', id: 0, method: 'initialize' },
     call(1, 'board_post', { ...submission, worker_id: 'wrk_spoof' }),
     call(2, 'board_post', { ...submission, artifact_path: '../outside.md' }),
     call(3, 'board_post', submission),
@@ -54,6 +57,8 @@ function setup(t) {
   writeFileSync(path.join(path.dirname(dir), 'outside.md'), 'outside worker scope');
   const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
   config.boardRoutes = [{ taskDirectory: dir }, { taskDirectory: other }];
+  // Board claims reload this file. The fake writer would overwrite draft.md if selected as the learner.
+  config.autoLearn = { enabled: false };
   writeFileSync(fixture.configPath, JSON.stringify(config));
   const { scope } = readHandoff(ctx, { keyword: 'returns' });
   const otherScope = readHandoff(ctx, { keyword: 'other' }).scope;
@@ -73,6 +78,136 @@ const launch = (ctx, scope, extra = {}) => dispatchWorker(ctx, {
   scope, name: 'writer', engine: 'writer', prompt: 'Deliver the existing step 4 Markdown.', ...extra,
 });
 const find = (ctx, scope) => readReturnReceipts(ctx, { scope }).receipts[0];
+
+function reviewFixture(t) {
+  const { ctx, dir, board, scope } = setup(t);
+  claimController(ctx, { scope, engine: 'test', controller_id: 'lead' });
+  const workerId = 'wrk_review';
+  const now = new Date().toISOString();
+  ctx.db.prepare(`INSERT INTO workers(worker_id,scope,name,engine,cwd,status,log_path,started_at,ended_at)
+    VALUES (?,?,'writer','test',?,'completed','',?,?)`).run(workerId, scope, dir, now, now);
+  const proof = bindWorkerReturn(ctx, { scope, workerId, sourceBoard: board, notifyOrigin: false });
+  const submit = artifact_path => postWorkerMessage(ctx, proof,
+    { scope, kind: 'submission', text: 'Submitted for review.', artifact_path }).submission_id;
+  const review = (submission_id, review_outcome, text = 'Reviewed.') => postMessage(ctx,
+    { scope, kind: 'review', submission_id, review_outcome, text });
+  const receipts = getToolCatalog().find(tool => tool.name === 'return_receipts');
+  const inspect = submission_id => receipts.run(ctx, { scope, submission_id }).receipts[0];
+  return { ctx, dir, board, scope, submit, review, inspect };
+}
+
+test('receipt and review stay separate when an original changes before a decision', async t => {
+  const { ctx, dir, scope, board, submit, review, inspect } = reviewFixture(t);
+  const file = path.join(dir, 'draft.md');
+  writeFileSync(file, 'A');
+  const id = submit('draft.md');
+  await actOnReturn(ctx, { scope, submission_id: id, action: 'receive' });
+  assert.equal(inspect(id).artifact_status, 'match');
+  assert.equal(inspect().artifact_status, undefined);
+  const previous = readFileSync(board, 'utf8');
+  writeFileSync(file, 'B');
+  assert.equal(inspect(id).artifact_status, 'changed');
+  assert.throws(() => review(id, 'accepted'), /changed/);
+  assert.throws(() => review(id, undefined, 'Review｜accepted｜Read original.'), /changed/);
+  assert.throws(() => review(id, undefined, '主控验收｜通过｜《draft.md》'), /changed/);
+  unlinkSync(file);
+  assert.equal(inspect(id).artifact_status, 'missing');
+  assert.throws(() => review(id, 'accepted'), /missing/);
+  assert.equal(readFileSync(board, 'utf8'), previous);
+  assert.ok(inspect(id).received_at);
+  review(id, undefined, 'Please locate the missing file.');
+  review(id, 'returned');
+  assert.equal(inspect(id).reviews.length, 2);
+});
+
+test('the overview follows the reviewed bytes and preserves the original verdict across a handoff', t => {
+  const { ctx, dir, scope, submit, review, inspect } = reviewFixture(t);
+  writeFileSync(path.join(dir, 'brief.md'), '# Plan\n1. [ ] Deliver `draft.md`\n');
+  const file = path.join(dir, 'draft.md');
+  function check(state, completed, integrity) {
+    const item = readHandoff(ctx, { scope });
+    assert.equal(item.learning_state.latest_run, null, 'Review must leave the test draft under fixture control.');
+    item.activity = readActivity(ctx, item);
+    item.collaboration = readCollaboration(ctx, item);
+    const panel = panelSnapshot(item, 'overview');
+    const { checklistSteps, completion } = panel.collaboration.overview;
+    assert.equal(checklistSteps[0].state, state);
+    assert.equal(checklistSteps[0].integrity, integrity);
+    assert.equal(panel.activity.outputs.find(o => o.file === 'draft.md').state, state);
+    assert.deepEqual([completion.completed, completion.total], [completed, 1]);
+  }
+  writeFileSync(file, 'Due on June 20.');
+  const first = submit('draft.md');
+  review(first, 'accepted');
+  check('accepted', 1, 'match');
+  writeFileSync(file, 'Due on June 30.');
+  claimController(ctx, { scope, engine: 'test', controller_id: 'next' });
+  check('recheck', 0, 'changed');
+  assert.equal(inspect(first).reviews[0].review_outcome, 'accepted');
+  unlinkSync(file);
+  check('missing', 0);
+  writeFileSync(file, 'Due on June 20.');
+  check('accepted', 1, 'match');
+  writeFileSync(file, 'Due on June 30.');
+  const next = submit('draft.md');
+  assert.notEqual(next, first);
+  check('submitted', 0);
+  review(next, 'accepted');
+  check('accepted', 1, 'match');
+  writeFileSync(file, 'Due on June 20.');
+  check('recheck', 0, 'changed');
+});
+
+test('a text-only submission can pass but a lost board original cannot', t => {
+  const { board, submit, review, inspect } = reviewFixture(t);
+  const id = submit();
+  assert.equal(inspect(id).artifact_status, 'text');
+  review(id, 'accepted');
+  writeFileSync(board, opening);
+  assert.equal(inspect(id).artifact_status, 'unverifiable');
+  assert.throws(() => review(id, 'accepted'), /original submission/);
+  assert.equal(readFileSync(board, 'utf8'), opening);
+});
+
+test('a declared output without a plan still rechecks its file, even with a signed review', t => {
+  const { ctx, dir, board, scope, submit, review } = reviewFixture(t);
+  writeFileSync(path.join(dir, 'brief.md'), '交付项｜writer｜draft.md｜核验｜稿件\n');
+  const file = path.join(dir, 'draft.md');
+  writeFileSync(file, 'submitted');
+  review(submit('draft.md'), undefined, '主控验收｜通过｜《draft.md》');
+  const read = () => {
+    const item = readHandoff(ctx, { scope });
+    item.board = readFileSync(board, 'utf8');
+    const activity = readActivity(ctx, item);
+    assert.deepEqual(activity.steps, []);
+    return activity.outputs.find(o => o.file === 'draft.md').state;
+  };
+  assert.equal(read(), 'accepted');
+  writeFileSync(file, 'different');
+  assert.equal(read(), 'recheck');
+  unlinkSync(file);
+  assert.equal(read(), 'missing');
+});
+
+test('a late linked approval cannot be reused as a path-only verdict for a newer submission', async t => {
+  const { ctx, dir, board, scope, submit, review, inspect } = reviewFixture(t);
+  writeFileSync(path.join(dir, 'brief.md'), '交付项｜writer｜draft.md｜核验｜稿件\n## 步骤\n1. [ ] 交付《draft.md》\n');
+  const file = path.join(dir, 'draft.md');
+  writeFileSync(file, 'A');
+  const a = submit('draft.md');
+  writeFileSync(file, 'B');
+  const b = submit('draft.md');
+  await delay(5);
+  writeFileSync(file, 'A');
+  review(a, 'accepted', '主控验收｜通过｜《draft.md》');
+  writeFileSync(file, 'B');
+  assert.equal(inspect(b).reviews.length, 0);
+  const item = readHandoff(ctx, { scope });
+  item.board = readFileSync(board, 'utf8');
+  const activity = readActivity(ctx, item);
+  assert.equal(activity.steps[0].state, 'submitted');
+  assert.equal(activity.outputs[0].state, 'submitted');
+});
 
 test('an already queued notice is not replayed when a successor receives and reviews the original', async t => {
   const { fixture, ctx, dir, board, scope, otherScope } = setup(t);
@@ -99,7 +234,8 @@ test('an already queued notice is not replayed when a successor receives and rev
   assert.ok(first.original.post_text.startsWith(original));
   assert.equal(readBoard(ctx, { scope, since: first.original.seq - 1, limit: 1 }).messages[0].kind, 'submission');
   await until(() => !ctx.activeProcesses.size);
-  const replies = readFileSync(path.join(dir, 'worker-mcp.json'), 'utf8').trim().split('\n').map(line => JSON.parse(line).result);
+  const [init, ...replies] = readFileSync(path.join(dir, 'worker-mcp.json'), 'utf8').trim().split('\n').map(line => JSON.parse(line).result);
+  assert.equal(init.instructions, undefined);
   assert.deepEqual(replies.map(reply => Boolean(reply.isError)), [true, true, false, false, true]);
   const [newPost, retry] = replies.slice(2, 4).map(reply => JSON.parse(reply.content[0].text));
   assert.equal(newPost.submission_id, retry.submission_id);
@@ -129,6 +265,10 @@ test('an already queued notice is not replayed when a successor receives and rev
   postMessage(successor, { ...args, sender: 'next', kind: 'review', text: 'Review｜accepted｜Read the original.' });
   const checked = find(successor, scope);
   assert.equal(currentStep(), 'accepted');
+  writeFileSync(path.join(dir, 'draft.md'), document.replace('材料', '结果'));
+  assert.equal(currentStep(), 'recheck');
+  assert.throws(() => postMessage(successor, { ...args, kind: 'review', review_outcome: 'accepted',
+    text: 'Approve again.' }), /changed/);
   postMessage(successor, { ...args, sender: 'next', kind:'review', review_outcome:'returned', text:'Needs a new ending.' });
   assert.equal(currentStep(), 'returned');
   const workline = readActivity(successor, readHandoff(successor, {keyword: 'returns'})).outputs;

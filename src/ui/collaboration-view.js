@@ -17,6 +17,7 @@ const eventNames = {
 const phaseNames = { working: ['推进中','In progress'], waiting: ['等待','Waiting'], blocked: ['遇阻','Blocked'],
   recovered: ['已恢复','Recovered'], review: ['待审阅','Ready for review'] };
 const runtimeNames = {
+  recheck:['原件待复验','Recheck file'],
   running:['执行中','Working'], queued:['排队','Queued'], ended:['进程已结束','Process ended'],
   recorded:['已登记','On record'], ack:['已签收','Acknowledged'], accepted:['已验收','Accepted'],
   submitted:['待验收','Awaiting review'], blocked:['遇阻','Blocked'], stopped:['已停止','Stopped'],

@@ -4,26 +4,53 @@ import { collaboration, referencedFiles } from '../collaboration.mjs';
 import { overviewGoal } from '../task-overview.mjs';
 import { matchLayoutFile, workspaceRoots } from '../config.mjs';
 import { fileText, securePath } from './fs-api.mjs';
+import { controllerClaims } from '../continuity.mjs';
 import { seatDuties } from '../seat-duties.mjs';
+import { documentNote, excerpt, localName, navigationData } from './navigation-data.mjs';
 
 const processLimit = 131072;
 export const EVIDENCE_TEXT_LIMIT = 4 * 1024 * 1024;
 const nestedMarkdown = /^[\p{L}\p{N}_ -][\p{L}\p{N}_. -]*(?:\/[\p{L}\p{N}_ -][\p{L}\p{N}_. -]*)+\.md$/iu;
 
+// Only task documents are navigation targets. Never send skill paths or external rules to the browser.
+function overviewContext({ files, continuity, controller_rules = [] }) {
+  const note = entry => documentNote(files,entry);
+  const notes = entries => (entries ?? []).map(note).filter(Boolean);
+  const rules = controller_rules.filter(rule => rule.tier === 'project' && rule.text?.trim())
+    .map(({ tier, label, text, truncated }) => ({
+      tier, label:localName(label) ? label : '', text:excerpt(text.slice(0,640).replace(/[\uD800-\uDBFF]$/u,'')),
+      ...((truncated || text.length > 640) && { truncated:true }),
+    }));
+  return {
+    ...(continuity && { continuity: {
+      brief:note(continuity.brief), assignment:note(continuity.assignment),
+      decisions:notes(continuity.decisions), reviews:notes(continuity.reviews), partial:!!continuity.partial,
+    } }),
+    ...(rules.length && { controller_rules:rules }),
+  };
+}
+
 // The overview and graph subscribe to projections. History and original documents are opened on demand.
-export function panelSnapshot(item, view) {
-  if (!item || !['overview','graph'].includes(view)) return item;
+export function panelSnapshot(item, view, audits, titles) {
+  if (!item) return item;
+  const files = Object.fromEntries(Object.keys(item.files).map(name=>[name,true]));
+  if (!['overview','graph'].includes(view)) {
+    const { project, task, scope, controller, board, board_file, board_partial, process_file, activity, collaboration } = item;
+    return { project, task, scope, controller, board, board_file, board_partial, process_file, activity, collaboration, files };
+  }
   const { overview, panel, events, actors, partial } = item.collaboration;
   const ids = view === 'graph' ? new Set(panel.transfers) : new Set([panel.lastReport,
     ...actors.flatMap(a => [a.recent,a.work]), ...overview.issues, ...overview.active.map(run => run.latest),
     ...events.filter(event => ['progress','blocked','recovered'].includes(event.kind)).slice(-3).map(event => event.id)]);
   const compact = event => ({ ...event, text: event.text.slice(0, 240), preview: event.preview?.slice(0, 160) });
   const boardName = item.board_file ?? Object.keys(item.files).find(name => /^(board|留言板)\.md$/i.test(name));
-  return { project: item.project, task: item.task, scope: item.scope, files: Object.fromEntries(Object.keys(item.files).map(name => [name,true])),
+  return { project: item.project, task: item.task, scope: item.scope, files,
+    ...(view === 'overview' && overviewContext(item)),
+    ...(view === 'overview' && item.snapshot && { snapshot:navigationData(item, audits, titles) }),
     activity: { goal: item.activity.goal, partial: item.activity.partial, steps: item.activity.steps,
       runs: item.activity.runs?.map(({id,seat,state,startedAt,endedAt}) => ({id,seat,state,startedAt,endedAt})),
       members: item.activity.members.map(({name,state,controller,model,effort,assignment,brief,selectable,delivery}) => ({name,state,controller,model,effort,assignment,brief,selectable,delivery})),
-      outputs: item.activity.outputs.map(({file,title,seat,state}) => ({file,title,seat,state})) },
+      outputs: item.activity.outputs.map(({file,title,seat,state,integrity}) => ({file,title,seat,state,...(integrity && {integrity})})) },
     collaboration: { actors, partial, overview: { ...overview, earlierEvidence: overview.earlierEvidence?.map(compact) },
       panel: { ...panel, boardCount: events.filter(event => event.source === boardName).length },
       events: events.filter(event => ids.has(event.id)).map(compact) } };
@@ -57,9 +84,7 @@ export function readCollaboration(ctx, item) {
   const followups = ctx.db.prepare('SELECT worker_id, seat, hash FROM board_delivery WHERE scope=? AND worker_id IS NOT NULL').all(item.scope);
   const source = item.activity.goalDocument;
   const goal = source && overviewGoal(source.text, source.fallback);
-  const claims = ctx.db.prepare("SELECT sender, text, created_at FROM board_messages WHERE scope=? AND kind='controller_claim' ORDER BY seq").all(item.scope)
-    .map(row => ({time:row.created_at, name:item.workers.find(worker => worker.worker_id === row.sender)?.name ??
-      row.text.match(/^(?:Controller claimed by (.+?) \(|(.+?)（)/u)?.slice(1).find(Boolean)}));
+  const claims = controllerClaims(ctx, item).map(({ time, name }) => ({ time, name }));
   const mainBrief = known(item.brief_file) ?? matchLayoutFile(ctx.config, 'brief', names);
   const briefs = [...new Set([mainBrief, ...nestedBriefs])]
     .filter(name => name && known(name)).map(name => ({

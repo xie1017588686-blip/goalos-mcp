@@ -8,7 +8,7 @@ import { queryLearning, recordLearning } from './learning.mjs';
 import { blockedName, fileText, securePath } from './ui/fs-api.mjs';
 import { resolveScopeTarget } from './workspace.mjs';
 
-const VALID_ROLES = new Set(['controller', 'executor', 'verifier', 'all']);
+const VALID_ROLES = new Set(['controller', 'executor', 'verifier', 'research', 'all']);
 const VALID_SCOPES = new Set(['task', 'project', 'common']);
 const ACCEPTANCE_RE = /(?:主控验收|验收\s*[｜|：:]\s*(?:通过|退回|合格|不通过)|复核\s*[｜|：:]?\s*(?:通过|退回)|acceptance\s*[:|]\s*(?:pass|passed|accept|accepted|reject|rejected|return|returned)|verdict\s*[:|]\s*(?:pass|accept|reject|return))/i;
 
@@ -190,12 +190,13 @@ function buildLearnerPrompt(ctx, delta, triggerSource) {
   const { target, briefExcerpt, processExcerpt, boardDelta, filesSummary, workers, contextNote, defaultEvidence } = delta;
   const existing = queryLearning(ctx, {
     scope: target.scope,
+    include_meta: true,
     include_common: true,
     include_deprecated: false,
     limit: 20,
   }).items;
   const existingSummary = existing.length
-    ? existing.map(item => `- [${item.project === 'common' ? 'common' : 'project'}/${item.role}] ${item.pattern}`).join('\n')
+    ? existing.map(item => `- [${item.scope_level}/${item.role}] ${item.pattern}`).join('\n')
     : '(none)';
   const workerSummary = workers.length
     ? workers.map(w => `- ${w.name} (${w.worker_id}): ${w.status}, exit=${w.exit_code ?? '-'}, err=${w.error_message ?? 'none'}, prompt="${w.prompt_preview}"`).join('\n')
@@ -205,7 +206,7 @@ function buildLearnerPrompt(ctx, delta, triggerSource) {
     'You are the GoalOS Read-Only Post-Round Learning Analyst.',
     'STRICT RULES:',
     '1. DO NOT modify any file, run destructive commands, or dispatch workers. Read-only analysis only.',
-    '2. Focus on REAL reusable lessons: silent partial completion, wrong assumptions, human corrections, missed verification checks, regressions, or workflow pitfalls.',
+    '2. Focus on REAL reusable lessons: silent partial completion, wrong assumptions, human corrections, missed verification checks, regressions, or workflow pitfalls. Also consider a demonstrated improvement or an obsolete workaround. A repeated assertion is not independent evidence.',
     '3. If the round went smoothly with NO genuinely reusable lesson worth asking the human to review, you MUST return {"outcome":"no_new_lesson","summary":"...","candidates":[]}. NEVER invent filler or duplicate existing lessons.',
     '4. Output ONLY one valid JSON object matching this exact schema (max 3 candidates):',
     JSON.stringify({
@@ -213,15 +214,16 @@ function buildLearnerPrompt(ctx, delta, triggerSource) {
       summary: 'One-sentence summary of this review round',
       candidates: [{
         suggested_scope: 'task | project | common',
-        role: 'controller | executor | verifier | all',
+        role: 'controller | executor | verifier | research | all',
         pattern: 'Short concrete pattern title',
         rationale: 'One sentence explaining what pitfall this prevents or improves',
-        when_it_happens: 'Triggering situation',
+        when_it_happens: 'Concrete triggering situation with searchable domain terms from the actual task',
         bad_example: 'What went wrong or should be avoided',
         good_example: 'Concrete recommended practice',
         check_how: 'How to verify compliance before claiming done',
-        scope_limit: 'Boundary conditions where this applies',
+        scope_limit: 'Boundary conditions, exceptions and when to ignore this advice',
         evidence_path: 'Real local file path supporting this lesson',
+        evidence_quote: 'Short verbatim excerpt from the supplied correction, brief, process notes or board delta. Leave empty if none. Do not quote secrets.',
       }],
     }, null, 2),
     '',
@@ -307,16 +309,20 @@ export function parseLearnerOutput(rawText, defaultEvidence) {
     const suggested = text('suggested_scope').toLowerCase();
     const role = text('role').toLowerCase();
     candidates.push({
+      original: Object.fromEntries(['suggested_scope', 'role', 'pattern', 'rationale', 'when_it_happens',
+        'bad_example', 'good_example', 'check_how', 'scope_limit', 'evidence_path', 'evidence_quote']
+        .filter(key => typeof item[key] === 'string').map(key => [key, item[key]])),
       suggested_scope: VALID_SCOPES.has(suggested) ? suggested : 'project',
       role: VALID_ROLES.has(role) ? role : 'all',
       pattern: pattern.slice(0, 140),
-      rationale: (text('rationale') || good_example).slice(0, 260),
+      rationale: text('rationale').slice(0, 260),
       when_it_happens: when_it_happens.slice(0, 400),
       bad_example: bad_example.slice(0, 500),
       good_example: good_example.slice(0, 500),
       check_how: check_how.slice(0, 400),
       scope_limit: scope_limit.slice(0, 300),
       evidence_path: (text('evidence_path') || defaultEvidence || 'process.md').slice(0, 300),
+      evidence_quote: text('evidence_quote').slice(0, 800),
     });
   }
 
@@ -389,9 +395,9 @@ function executeLearnerProcess(ctx, engineDef, cwd, scope, prompt, timeoutMs = 9
 
 export function buildReviewInstruction(lang, count) {
   if (lang === 'en') {
-    return `Background auto-learning extracted ${count} pending lesson candidate(s). If a task is currently in progress, DO NOT interrupt the active task—instead, casually ask the user at the end of your reply (using a question prompt/options if available). Clearly state: (1) what problem/pitfall this lesson prevents, (2) recommended scope (task / project / common), and (3) your own assessment. Let the user decide to approve (with final scope), revise, or reject, then call learning_review.`;
+    return `${count} pending lesson draft(s). Check any risk to the current result now. Ask only if an Owner decision changes the work. Continue independent work. Keep other drafts for review at delivery or retrospective. Avoid repeating requests. Explain the risk, recommendation and scope. Use learning_review only after an explicit Owner decision, including scope for approval.`;
   }
-  return `后台自动学习已产出 ${count} 条待确认经验草案。如果当前有正在进行的任务，请绝不中断当前任务主线，而是在本轮回复末尾顺便向用户发起一个简洁提问（若支持交互式提问工具可直接发提问，否则在末尾给出清晰选项）。提问中请简明写清：① 这条经验用来防什么坑/改善什么问题；② 建议生效范围（task 本任务 / project 本项目 / common 通用）；③ 你结合上下文读完后的判断；请用户拍板「采纳（并确认范围）/ 修改 / 作废」，确认后立即调用 learning_review 落盘。`;
+  return `有 ${count} 条待审经验草案。立即核实影响本次成果的风险，仅在需要 Owner 决策且答案会改变当前工作时提问。其余留到验收或复盘集中审议，不重复追问，继续独立可做的工作。说明风险、建议与范围。仅在 Owner 明确决定后调用 learning_review，采纳须确认生效范围。`;
 }
 
 export function getPendingLearningPayload(ctx, scope, { onlyUnnotified = false, markNotified = false } = {}) {
@@ -407,7 +413,8 @@ export function getPendingLearningPayload(ctx, scope, { onlyUnnotified = false, 
     }
     return db.prepare(
       `SELECT candidate_id, run_id, scope, project, project_name, task_name, suggested_scope, role,
-              pattern, rationale, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, created_at
+              pattern, rationale, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, created_at,
+              (SELECT evidence_quote FROM learning_candidate_originals WHERE candidate_id=learning_candidates.candidate_id) AS evidence_quote
        FROM learning_candidates
        WHERE ${clauses.join(' AND ')}
        ORDER BY created_at DESC LIMIT 10`
@@ -519,6 +526,12 @@ export function triggerAutoLearning(ctx, {
   const promise = executeLearnerProcess(ctx, engineDef, target.directory, scope, prompt, timeout_ms)
     .then(output => {
       const parsed = parseLearnerOutput(output, delta.defaultEvidence);
+      // Keep the raw proposal for review history, but never treat a generated
+      // quotation as source text unless it actually occurs in the input.
+      for (const candidate of parsed.candidates) {
+        const sources = [delta.contextNote, delta.briefExcerpt, delta.processExcerpt, delta.boardDelta];
+        if (!sources.some(text => text.includes(candidate.evidence_quote))) candidate.evidence_quote = '';
+      }
       const finishedAt = new Date().toISOString();
       let inserted = 0;
 
@@ -568,9 +581,11 @@ export function triggerAutoLearning(ctx, {
 function persistLearningResult(db, scope, target, runId, parsed, finishedAt, cursor) {
   let inserted = 0;
   if (parsed.candidates.length > 0) {
-    const checkDup = db.prepare(
-      "SELECT 1 FROM learning_candidates WHERE scope = ? AND pattern = ? AND status = 'pending_review'"
-    );
+    const checkDup = db.prepare(`SELECT 1 FROM learning_candidates c
+      JOIN learning_candidate_originals o USING(candidate_id)
+      WHERE c.scope=? AND c.pattern=? AND c.role=? AND c.suggested_scope=? AND c.status='pending_review'
+      AND o.original=? AND o.evidence_quote=? AND c.evidence_path=?`);
+    const saveOriginal = db.prepare('INSERT INTO learning_candidate_originals(candidate_id, evidence_quote, original) VALUES (?,?,?)');
     const insertCand = db.prepare(
       `INSERT INTO learning_candidates (
          candidate_id, run_id, scope, project, project_name, task_name, suggested_scope, role,
@@ -580,7 +595,8 @@ function persistLearningResult(db, scope, target, runId, parsed, finishedAt, cur
     );
     const enqueueNotice = db.prepare('INSERT INTO learning_notice_delivery (candidate_id) VALUES (?)');
     for (const cand of parsed.candidates) {
-      if (checkDup.get(scope, cand.pattern)) continue;
+      const original = JSON.stringify(cand.original);
+      if (checkDup.get(scope, cand.pattern, cand.role, cand.suggested_scope, original, cand.evidence_quote, cand.evidence_path)) continue;
       const candId = `cand_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       insertCand.run(
         candId, runId, scope, target.projectId, target.projectName, target.taskName,
@@ -588,6 +604,7 @@ function persistLearningResult(db, scope, target, runId, parsed, finishedAt, cur
         cand.bad_example, cand.good_example, cand.check_how, cand.scope_limit,
         cand.evidence_path, cand.rationale, finishedAt
       );
+      saveOriginal.run(candId, cand.evidence_quote, original);
       enqueueNotice.run(candId);
       inserted += 1;
     }
@@ -634,9 +651,10 @@ export function reviewLearningCandidate(ctx, {
   const cleanNote = typeof note === 'string' ? note.trim().slice(0, 300) : '';
 
   if (action === 'reject') {
-    ctx.db.prepare(
-      `UPDATE learning_candidates SET status = 'rejected', decision_note = ?, decided_at = ? WHERE candidate_id = ?`
+    const decision = ctx.db.prepare(
+      `UPDATE learning_candidates SET status = 'rejected', decision_note = ?, decided_at = ? WHERE candidate_id = ? AND status='pending_review'`
     ).run(cleanNote, decidedAt, id);
+    if (!decision.changes) throw new Error('This lesson draft has already been reviewed.');
     return {
       status: 'rejected',
       candidate_id: id,
@@ -645,12 +663,14 @@ export function reviewLearningCandidate(ctx, {
     };
   }
 
-  const finalScope = target_scope ? String(target_scope).trim().toLowerCase() : candidate.suggested_scope;
+  const finalScope = String(target_scope ?? '').trim().toLowerCase();
   if (!VALID_SCOPES.has(finalScope)) {
     throw new Error(`Invalid target_scope "${finalScope}". Expected task, project, or common.`);
   }
 
   const pick = (field, fallback) => (typeof edits?.[field] === 'string' && edits[field].trim() ? edits[field].trim() : fallback);
+  const saved = ctx.db.prepare('SELECT * FROM learning_candidate_originals WHERE candidate_id=?').get(id);
+  const original = saved ? JSON.parse(saved.original) : candidate;
   const role = pick('role', candidate.role);
   const recorded = recordLearning(ctx, {
     ...(finalScope === 'common' ? { project: 'common' } : { scope: candidate.scope }),
@@ -663,12 +683,10 @@ export function reviewLearningCandidate(ctx, {
     check_how: pick('check_how', candidate.check_how),
     scope_limit: pick('scope_limit', candidate.scope_limit),
     evidence_path: pick('evidence_path', candidate.evidence_path),
+    rationale: pick('rationale', candidate.rationale),
+    evidence_quote: typeof edits?.evidence_quote === 'string' ? edits.evidence_quote : saved?.evidence_quote ?? '',
     verified_status: 'verified',
-  });
-
-  ctx.db.prepare(
-    `UPDATE learning_candidates SET status = 'approved', decided_scope = ?, decision_note = ?, decided_at = ? WHERE candidate_id = ?`
-  ).run(finalScope, cleanNote, decidedAt, id);
+  }, { candidate, original, note: cleanNote, decidedAt });
 
   return {
     status: 'approved',

@@ -1,3 +1,5 @@
+import { focusPage } from './focus.mjs';
+import { taskSnapshot } from './navigation.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -7,7 +9,8 @@ import { fileText, securePath } from './ui/fs-api.mjs';
 import { postMessage, readReturnReceipts, sendBoardReturns } from './board.mjs';
 import { ensureRuntimeLayout, resolveProject, validateScope, workspaceRoots } from './config.mjs';
 import { selectInjectedLearnings } from './learning.mjs';
-import { controllerBrief, resolveRoleSkills } from './skills.mjs';
+import { controllerBrief, resolveControllerContext } from './skills.mjs';
+import { controllerClaims, taskContinuity } from './continuity.mjs';
 import { ensureTaskActiveOnClaim, getTaskLifecycle } from './task-lifecycle.mjs';
 import { uninitializedGuidance } from './workspace-init.mjs';
 import { readStatusNotices } from './status-notices.mjs';
@@ -25,7 +28,7 @@ function projectRuleStatus(project) {
   };
 }
 
-export function readHandoff(ctx, { scope, keyword, document } = {}) {
+export function readHandoff(ctx, { scope, keyword, document, view } = {}, { includeConfigured = false, seatLookup = false } = {}) {
   if (ctx.config.needsInit && (!scope || !ctx.config.projects[scope.split('/')[0]])) {
     return uninitializedGuidance(ctx.config);
   }
@@ -42,12 +45,16 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
         return { scope: item.scope, file: item.files[document],
           text: fileText(securePath(workspaceRoots(ctx.config), item.files[document])) };
       }
-      item.workers = ctx.db.prepare('SELECT worker_id, name, status, error_message, exit_code, prompt_preview, session_id, started_at, ended_at FROM workers WHERE scope = ? ORDER BY started_at DESC, rowid DESC').all(item.scope);
+      const compact = view === 'focus';
+      const fields = compact || seatLookup ? 'worker_id, name, status'
+        : 'worker_id, name, status, error_message, exit_code, prompt_preview, session_id, started_at, ended_at';
+      item.workers = ctx.db.prepare(`SELECT ${fields} FROM workers WHERE scope=? ORDER BY started_at DESC,rowid DESC`).all(item.scope);
       if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='board_delivery'").get()) {
         const seats = ctx.db.prepare('SELECT worker_id, seat FROM board_delivery WHERE scope=? AND worker_id IS NOT NULL').all(item.scope);
         const byWorker = new Map(seats.map(row => [row.worker_id, row.seat]));
         for (const worker of item.workers) worker.name = byWorker.get(worker.worker_id) ?? worker.name;
       }
+      if (seatLookup) return {workers:item.workers};
       const notices = readStatusNotices(ctx, item.scope);
       if (notices.length) item.status_notices = notices;
       item.active_workers = item.workers.filter(w => ['running', 'queued'].includes(w.status));
@@ -55,8 +62,12 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
       item.controller = ctx.db.prepare('SELECT controller_id, engine, claimed_at FROM controllers WHERE scope=?').get(item.scope) ?? null;
       const selected = item.workers.find(worker => worker.worker_id === item.controller?.controller_id);
       if (selected) item.controller.seat = selected.name;
-      item.learnings = selectInjectedLearnings(ctx, { scope: item.scope, role: 'all', limit: 12 });
-      item.learning_state = getLearningStatus(ctx, item.scope);
+      let brief = '';
+      if (!compact && item.brief_file && ctx.config.autoLearn.maxInject > 0) {
+        try {
+          brief = fileText(securePath(workspaceRoots(ctx.config), item.files[item.brief_file]), 8192, 'head');
+        } catch { /* An unreadable brief must not prevent takeover. */ }
+      }
       item.lifecycle = getTaskLifecycle(ctx, item.scope);
       if (ctx.localLeases?.has(item.scope)) {
         const lease = ctx.localLeases.get(item.scope);
@@ -64,13 +75,28 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
         item.chat_route_status = live?.controller_id === lease.controllerId && live.claimed_at === lease.claimedAt
           ? (live.host_kind === 'pending_codex_shell' ? 'requires_chat_shell' : 'bound') : 'superseded';
       }
+      const leads = controllerClaims(ctx, item).flatMap(({ id, engine, name }) => [id, engine, name]);
+      item.continuity = taskContinuity(item, leads);
+      item.snapshot = taskSnapshot(ctx,item,{compact});
+      if (compact) return focusPage(item);
+      item.learning_state = getLearningStatus(ctx, item.scope);
       item.controller_brief = controllerBrief(ctx.config);
-      item.skills_loaded = resolveRoleSkills(ctx.config, {
-        role: 'controller',
+      const { sources, rules, catalog, catalog_size } = resolveControllerContext(ctx.config, {
+        includeConfigured,
         projectName: item.project,
         projectId: item.project_id,
         projectDir: item.project_dir,
-      }).sources;
+      });
+      item.skills_loaded = sources;
+      item.skill_catalog = catalog ?? [];
+      item.skill_count = catalog_size ?? item.skill_catalog.length;
+      item.controller_rules = rules;
+      const { statement, goal, criteria } = item.snapshot;
+      const active = statement && !statement.stale ? [statement.goal,statement.remaining] : [];
+      const topic = [goal?.text,criteria?.text,...active,item.task,brief].filter(Boolean).join('\n');
+      item.learnings = selectInjectedLearnings(ctx, {
+        scope: item.scope, role: 'all', text:topic, limit: 12,
+      });
     }
     if (keyword || item.scope || item.project || item.matches?.length) return item;
   }
@@ -82,6 +108,11 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
     'SELECT scope, controller_id, engine, note, claimed_at FROM controllers WHERE scope = ?'
   ).get(scope) ?? null;
 
+  if (view==='focus') {
+    const active=ctx.db.prepare("SELECT count(*) AS n FROM workers WHERE scope=? AND status IN ('running','queued')").get(scope).n;
+    return {scope,view,controller,active_workers:active,project:project.id,
+      more:'Configured project. handoff(scope, view=full) opens the legacy brief, parked notes and worker list.'};
+  }
   const parked = ctx.db.prepare(
     'SELECT id, controller_id, reason, created_at FROM park_notes WHERE scope = ? ORDER BY created_at DESC LIMIT 8'
   ).all(scope);
@@ -113,12 +144,12 @@ export function readHandoff(ctx, { scope, keyword, document } = {}) {
   };
 }
 
-export function claimController(ctx, { scope, engine, controller_id, member_worker_id, note = '', model, reasoning_effort, assignment }) {
+export function claimController(ctx, { scope, engine, controller_id, member_worker_id, note = '', model, reasoning_effort, assignment, view }) {
   validateScope(scope);
   if (member_worker_id !== undefined) {
-    const item = readHandoff(ctx,{scope});
+    const item = readHandoff(ctx,{scope,view},{seatLookup:true});
     const worker = item.workers?.find(job => job.worker_id === member_worker_id);
-    if (!worker || item.workers.find(job => job.name === worker.name)?.worker_id !== worker.worker_id)
+    if (!worker || item.workers.find(job => job.name === worker.name)?.worker_id !== member_worker_id)
       throw new Error('Select the current worker for this task and seat.');
     engine = ctx.db.prepare('SELECT engine FROM workers WHERE scope=? AND worker_id=?').get(scope,member_worker_id).engine;
     controller_id = worker.worker_id;
@@ -208,8 +239,8 @@ export function claimController(ctx, { scope, engine, controller_id, member_work
     ctx.returnObservers.set(scope, timer);
     void flush();
   }
-  const snapshot = readHandoff(ctx, { scope });
-  const count = snapshot.active_workers.length;
+  const snapshot = readHandoff(ctx, { scope, view }, { includeConfigured: true });
+  const count = snapshot.view === 'focus' ? snapshot.active_workers : snapshot.active_workers.length;
   const warning = count > 0
     ? en
       ? `Active workers already running/queued (${count}). Check their status before dispatching duplicate work.`
@@ -237,7 +268,7 @@ export function parkHandoff(ctx, { scope, reason, controller_id = 'controller' }
   }
   if (diskScope(scope)) {
     const label = ctx.config.lang === 'en' ? 'Handoff' : '交班';
-    const receipt = postMessage(ctx, { scope, sender: controller_id, text: label + ' · ' + cleanReason });
+    const receipt = postMessage(ctx, { scope, sender: controller_id, kind: 'handoff', text: label + ' · ' + cleanReason });
     triggerAutoLearning(ctx, { scope, trigger_source: 'park', context_note: cleanReason });
     return { status: 'parked', ...receipt };
   }

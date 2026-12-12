@@ -64,7 +64,51 @@ const collaboration = collaborationView(el('collaboration-view'), {
     if (selectedScope === scope) open(scope);
   },
 });
+function preview(scope, version, file) {
+  const modal = el('published');
+  const content = el('published-content');
+  const more = el('published-more');
+  const zh = state.lang === 'zh';
+  const abort = new AbortController();
+  let offset = 0;
+  modal.dataset.version = version;
+  modal.dataset.scope = scope;
+  modal.dataset.sha256 = file.sha256;
+  modal.onclose = () => abort.abort();
+  el('published-close').textContent = zh ? '关闭' : 'Close';
+  el('published-close').onclick = () => modal.close();
+  el('published-title').textContent = file.source;
+  el('published-version').textContent = version+' · SHA-256 '+file.sha256;
+  content.textContent = zh ? '核对中…' : 'Checking…';
+  more.textContent = zh ? '加载更多' : 'Load more';
+  more.hidden = true;
+  const load = async () => {
+    more.disabled = true;
+    try {
+      const query = new URLSearchParams({scope,version,path:file.path,offset});
+      const route=version==='source'?'citation':'published';
+      if(version==='source') query.set('sha256',file.sha256);
+      const response = await fetch('/api/workspace/'+route+'?'+query, { signal:abort.signal });
+      const page = await response.json();
+      if (!response.ok || page.sha256 !== file.sha256 || page.version !== version) throw new Error();
+      if (!offset) content.replaceChildren();
+      content.append(page.text);
+      offset = page.next_offset;
+      more.hidden = offset === null;
+    } catch {
+      if (abort.signal.aborted) return;
+      content.textContent = zh ? '当版无法核对或无法预览，请返回概览查看。' : 'This version could not be verified or previewed. Check the overview.';
+      more.hidden = true;
+    }
+    more.disabled = false;
+  };
+  more.onclick = load;
+  modal.showModal();
+  load();
+}
+
 const controls = activityControls({
+  preview,
   showDocument: (file, anchor) => showPane('docs', file, anchor),
   showBoard: () => showPane('board'),
   showContext: mode => showPane(mode),
@@ -311,8 +355,12 @@ function renderDelivery(item, language) {
   if (steps.length) {
     const pendingReview = steps.filter(step => ['submitted', 'received'].includes(step.state)).length;
     const returned = steps.filter(step => ['returned', 'reopened'].includes(step.state)).length;
+    const recheck = steps.filter(step => step.state === 'recheck').length;
+    const untracked = steps.filter(step => step.integrity === 'untracked').length;
     const missing = steps.filter(step => step.state === 'missing').length;
     const states = [];
+    if (recheck) states.push(zh ? recheck+' 项待复验' : recheck+' to recheck');
+    if (untracked) states.push(zh ? untracked+' 项仅有历史验收' : untracked+' accepted on record only');
     if (returned) states.push(zh ? returned+' 项待返修' : returned+' for revision');
     if (missing) states.push(zh ? missing+' 项缺件' : missing+' missing');
     if (pendingReview) states.push(zh ? pendingReview+' 项待验收' : pendingReview+' awaiting review');
@@ -321,7 +369,11 @@ function renderDelivery(item, language) {
     button.textContent = states.join(' · ') || (zh ? '当前步骤待核实' : 'Current steps unverified');
     return;
   }
-  if (awaiting) button.textContent = zh ? `${awaiting} 项待验收` : `${awaiting} awaiting review`;
+  const recheck = outputs.filter(output => output.state === 'recheck').length;
+  const untracked = outputs.filter(output => output.integrity === 'untracked').length;
+  if (recheck) button.textContent = zh ? `${recheck} 项待复验` : `${recheck} to recheck`;
+  else if (awaiting) button.textContent = zh ? `${awaiting} 项待验收` : `${awaiting} awaiting review`;
+  else if (untracked) button.textContent = zh ? `${untracked} 项仅有历史验收` : `${untracked} accepted on record only`;
   else if (outputs.length) button.textContent = zh ? `验收 ${accepted}/${outputs.length}` : `Reviewed ${accepted}/${outputs.length}`;
   else if (submitted) button.textContent = zh ? '有回传 · 验收未登记' : 'Submission recorded · no review';
   else button.textContent = zh ? '验收未登记' : 'Review not recorded';
@@ -389,6 +441,13 @@ function render() {
   el('crumb').classList.toggle('is-link', !isProjectView && Boolean(selectedProject));
   el('title').textContent = isProjectView ? (activeProjectObj?.name ?? labels.workspace) : (item?.task ?? selectedProject ?? labels.workspace);
   renderTaskStateBtn(projects, item, labels);
+  const published = el('published');
+  const current = item?.snapshot?.current;
+  if (published.open && (published.dataset.scope !== item?.scope || (published.dataset.version === 'source'
+      ? item.snapshot?.statement?.stale || !item.snapshot?.statement?.evidence?.some(e=>e.sha256===published.dataset.sha256)
+      : current?.status !== 'current' || current.version !== published.dataset.version))) published.close();
+  const build = state.build;
+  el('running-build').textContent = build ? 'v'+build.version+' · '+(build.commit || (language === 'zh' ? '提交号未知' : 'Unknown commit')) : '';
   renderDelivery(isProjectView ? null : item, language);
   renderLearningBadge(state.learning, language);
   renderNav(projects, item, labels);

@@ -1,7 +1,10 @@
+import { taskBriefFile } from './workspace.mjs';
+import { controllerClaims, diskBoardPosts } from './board.mjs';
 import { taskRoutes } from './seat-routes.mjs';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { matchLayoutFile, workspaceRoots } from './config.mjs';
+import { artifactStatus, verdictPattern, verdictState } from './review-evidence.mjs';
 import { fileText, securePath, TEXT_LIMIT } from './ui/fs-api.mjs';
 
 const parts = line => line.split(/[|｜]/).map(s=>s.trim());
@@ -9,25 +12,26 @@ const cleanFile = s => s?.replace(/^《|》$/g,'').trim();
 const fileIn = text => text.match(/《([^《》]+\.md)》/i)?.[1];
 const seatPattern = '[\\p{L}\\p{N}_-]+';
 const receipt = new RegExp('^('+seatPattern+')(接单|交稿|回稿|回传|阻塞|退役|签收)[｜|：:](.*)$','u');
-const verdictPattern = /^(?:主控验收|独审验收|验收|Review)\s*[｜|]\s*(通过|退回|重开|accepted|returned|reopened)\s*(?:[｜|]\s*(.+)|$)/i;
-const verdictState = text => ({通过:'accepted',退回:'returned',重开:'reopened'})[text] ?? text.toLowerCase();
 
 const planHeading = /^(?:(当前|现行|最新|本轮)\s*)?(?:执行步骤|任务步骤|步骤|执行计划|任务计划|实施计划|计划|任务清单|工作清单|执行顺序|steps|plan|checklist)$/iu;
 const englishPlan = /^(current|latest)\s+(steps|plan|checklist)$/i;
-const historicalHeading = /^(?:历史|旧(?:版|任务|步骤|计划|清单)|往期|已归档|归档|工位|子(?:任务|工位)|history\b|historical\b|old\b|archived\b|worker\b|subtask\b)/iu;
+// An imported document can restart its headings at any level. Its "Current
+// plan" belongs to the quoted document until the next signed work record.
+export const quotedDocument = /^(?:#{1,6}\s+|(?=[^：:\n]{1,32}[：:]\s*$))(?:引用|摘录|旧资料|旧记录|历史资料|历史引用|示例|quoted\b|example\b|archived (?:copy|document)\b)/iu;
+export const historicalHeading = /^(?:历史|旧(?:版|任务|步骤|计划|清单)|往期|已归档|归档|工位|子(?:任务|工位)|history\b|historical\b|old\b|archived\b|worker\b|subtask\b)/iu;
 const historicalPlan = /^(?:历史|旧版?|往期|归档|(?:archived|historical|old)\s+)\s*(.+)$/iu;
 const planRow = /^\s{0,3}(?:(\d+)[.、)）]\s*|([①-⑳])\s*|[-*+]\s+)(?:\[([ xX])\]\s*)?(\S.*)$/u;
 const signedRecord = /^(?:#{1,6}\s+)?(\d{4}-\d\d-\d\dT\S+)\s+·\s+(.+)$/u;
 
 function taskPlans(source, text, { brief = false, controllers = new Set(), truncated = false } = {}) {
   const plans = [], headings = [];
-  let record = null, plan = null, fence = '', goalLine = '';
+  let record = null, plan = null, fence = '', goalLine = '', quoted = false;
   function open(section, anchor, authority, named = false) {
     plan = { source, section, anchor, authority, named, time: record?.time ?? null, goalLine, steps: [] };
     plans.push(plan);
   }
   if (brief) open('', '', 'brief');
-  for (const line of text.split(/\r?\n/)) {
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
     const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
     if (marker) {
       if (!fence) fence = marker;
@@ -41,11 +45,14 @@ function taskPlans(source, text, { brief = false, controllers = new Set(), trunc
       const controller = controllers.has(author) ||
         /^(?:controller|主控)(?:\s*\([^)]*\))?$|(?:\s+主控|[（(][^）(),，]*主控[）)])$/iu.test(author);
       record = { time: signed[1], controller };
+      quoted = false;
       headings.length = 0;
       plan = null;
       goalLine = '';
       continue;
     }
+    if (line.trim() === '<!-- goalos:actor worker -->' || quotedDocument.test(line.trim())) quoted = true;
+    if (quoted) { plan = null; continue; }
     const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*$/u);
     if (heading) {
       const [, marks, title] = heading;
@@ -77,13 +84,49 @@ function taskPlans(source, text, { brief = false, controllers = new Set(), trunc
     const step = line.match(planRow);
     if (step && (step[1] || step[2] || step[3] !== undefined || plan.named)) {
       const [, number, circled, mark, title] = step;
-      plan.steps.push({ source, section: plan.section, anchor: line, number: number ?? circled ?? '',
+      plan.steps.push({ source, section: plan.section, anchor: line, ...(!truncated && { line:index + 1 }), number: number ?? circled ?? '',
         checked: mark === undefined ? null : mark !== ' ', title: title.trim() });
     } else if (plan.steps.length) {
       plan = null;
     }
   }
   return plans;
+}
+
+// Keep the panel and the controller on the same plan, including signatures
+// from earlier controllers. A file larger than the scan budget is explicitly
+// incomplete. Cap both bytes and line count (a very short line can repeat).
+export function taskDocument(item, name) {
+  if (!name || !Object.hasOwn(item.files, name)) return { name, parts: [] };
+  const file = securePath([item.directory], item.files[name]);
+  const size = lstatSync(file).size;
+  const budget = 8 * TEXT_LIMIT;
+  const limit = 100_000;
+  const head = fileText(file, size > budget ? budget / 2 : budget, 'head');
+  let end = -1;
+  for (let n = 0; n < limit; n++) {
+    end = head.indexOf('\n', end + 1);
+    if (end < 0) break;
+  }
+  if (end < 0 && size <= budget) return { name, parts: [head] };
+  const tail = size > budget ? fileText(file, budget / 2, 'tail') : head.slice(end + 1);
+  let start = tail.length;
+  for (let n = 0; n < limit; n++) {
+    start = tail.lastIndexOf('\n', start - 1);
+    if (start <= 0) break;
+  }
+  const prefix = end < 0 ? head.lastIndexOf('\n') : end;
+  return { name, parts: [head.slice(0, Math.max(0, prefix)), tail.slice(start + 1)], clipped: true };
+}
+
+export function taskPlanSet(briefDoc, processDoc, controllers) {
+  // The tail of a clipped brief might be nested in an archived section.
+  // Only dated, signed updates can establish a new plan in a process tail.
+  const briefPlans = briefDoc.parts.length
+    ? taskPlans(briefDoc.name, briefDoc.parts[0], { brief: true, controllers }) : [];
+  const processPlans = processDoc.parts.flatMap((part, index) =>
+    taskPlans(processDoc.name, part, { controllers, truncated: index > 0 }));
+  return { briefPlans, processPlans, plan: activePlan(briefPlans, processPlans) };
 }
 
 function plannedOutput(title) {
@@ -125,12 +168,14 @@ function structuredEvidence(receipts, file, seat, since) {
   return {
     kind: review?.review_outcome ?? (verdict ? verdictState(verdict[1]) : current.received_at ? 'received' : 'submitted'),
     time: review?.created_at ?? current.original.created_at,
+    original: current.original,
     line: post.post_text?.split(/\r?\n/u)[0],
     seat: current.worker_name,
   };
 }
 
-function stepProgress(item, plan, outputs, available, board) {
+function projectDeliveries(item, plan, activity, available, board) {
+  const { outputs } = activity;
   const steps = plan?.steps ?? [];
   const files = steps.map(step => plannedOutput(step.title));
   const cutoff = Date.parse(plan?.time);
@@ -139,28 +184,68 @@ function stepProgress(item, plan, outputs, available, board) {
     receipt.scope === item.scope && receipt.delivery_state !== 'board_write_unknown')
     .sort((a, b) => Date.parse(b.original?.created_at) - Date.parse(a.original?.created_at) ||
       (b.original?.seq ?? 0) - (a.original?.seq ?? 0));
-  return steps.map((step, index) => {
-    const file = files[index];
-    const state = step.checked === null ? 'unverified' : step.checked ? 'checked' : 'pending';
-    if (!file || files.indexOf(file) !== files.lastIndexOf(file)) return { ...step, state };
-    const linked = outputs.find(output => output.file === file);
+  function delivery(file, linked, planned) {
     const structured = structuredEvidence(receipts, file, linked?.seat, since);
-    if (!linked && !structured) return { ...step, state };
+    if (!structured && (!linked || !planned)) return null;
     const history = (linked?.history ?? []).filter(entry => entry.explicit !== false && since(entry.time));
     const legacy = history.findLast(entry => ['submitted', 'accepted', 'returned', 'reopened'].includes(entry.kind));
     const review = structured && !(legacy && Date.parse(legacy.time) > Date.parse(structured.time)) ? structured : legacy;
     const evidence = review ?? history.findLast(entry => ['dispatch', 'running', 'blocked'].includes(entry.kind));
-    let deliveryState = 'pending';
+    let deliveryState = 'pending', integrity;
     if (review) {
-      deliveryState = ['submitted', 'received', 'accepted'].includes(review.kind) && !available.has(file)
+      deliveryState = planned && ['submitted', 'received', 'accepted'].includes(review.kind) && !available.has(file)
         ? 'missing' : review.kind;
+      // Check only the current accepted original. Keep the verdict on the board as history.
+      if (deliveryState === 'accepted') {
+        const original = structured?.original;
+        integrity = original?.submission_id || original?.artifact_sha256
+          ? artifactStatus(item.directory, original) : 'untracked';
+        if (integrity === 'missing') deliveryState = 'missing';
+        else if (integrity !== 'match' && integrity !== 'untracked') deliveryState = 'recheck';
+      }
     } else if (evidence) {
       deliveryState = linked.runId ? linked.state : ({running:'ack', blocked:'blocked'})[evidence.kind] ?? 'pending';
     }
     const anchor = evidence?.line?.slice(0, 180);
-    return { ...step, output: file, seat: structured?.seat ?? linked?.seat, deliveryState,
+    return { output: file, seat: structured?.seat ?? linked?.seat, deliveryState, ...(integrity && { integrity }),
       state: deliveryState, evidence: board && anchor ? { source: board, anchor } : null };
+  }
+
+  const covered = new Set();
+  activity.steps = steps.map((step, index) => {
+    const file = files[index];
+    const state = step.checked === null ? 'unverified' : step.checked ? 'checked' : 'pending';
+    if (!file || files.indexOf(file) !== files.lastIndexOf(file)) return { ...step, state };
+    const output = outputs.find(o => o.file === file);
+    const result = delivery(file, output, true);
+    if (!result) return { ...step, state };
+    covered.add(file);
+    if (output && result.evidence && result.seat) {
+      output.state = result.state;
+      if (result.integrity) output.integrity = result.integrity;
+    } else if (result.evidence && result.seat) {
+      outputs.push({ file, title: step.title, seat: result.seat, check: 'review',
+        state: result.state, integrity: result.integrity, last: result.evidence.anchor });
+    }
+    return { ...step, ...result };
   });
+
+  // A declared deliverable can stand alone without a checklist. Never invent steps for it.
+  for (const output of outputs) {
+    if (output.file && !covered.has(output.file)) {
+      const result = delivery(output.file, output, false);
+      if (result) {
+        output.state = result.state;
+        if (result.integrity) output.integrity = result.integrity;
+      } else if (output.state === 'accepted' && output.history?.some(entry => entry.kind === 'accepted')) {
+        output.integrity = 'untracked';
+      }
+    }
+    if (output.state === 'recheck' || output.state === 'missing') {
+      const member = activity.members.find(m => m.name === output.seat);
+      if (member?.state === 'accepted') member.state = output.state;
+    }
+  }
 }
 
 // The ledger stays in Markdown. Counts use distinct promised outputs, never number of messages or processes.
@@ -209,7 +294,14 @@ export function taskActivity(item, brief='', routes=[], available) {
       }
     }
   }
-  for(const line of (item.board??'').split(/\r?\n/)) {
+  const lines = (item.board ?? '').split(/\r?\n/);
+  const posts = diskBoardPosts(lines);
+  let reviewEnd = 0;
+  for (const [index, line] of lines.entries()) {
+    // A linked review belongs solely to its submission. Re-parsing its visible Markdown
+    // as a second, path-only verdict can accidentally accept a later same-name draft.
+    const post = posts.get(index);
+    if (post?.kind === 'review' && post.submission_id) reviewEnd = index + post.post_text.split('\n').length;
     const head=line.match(/^(\d{4}-\d\d-\d\dT\S+) · (.+)$/);
     if(head){time=head[1];signed=head[2];owner=/^(?:owner|用户)$/i.test(signed);continue;}
     if(signed && /^接任结果[｜|]|^takeover[｜|]/i.test(line))takeover={who:signed,time,line};
@@ -263,7 +355,7 @@ export function taskActivity(item, brief='', routes=[], available) {
       }
       continue;
     }
-    const verdict=line.match(verdictPattern);
+    const verdict=index < reviewEnd ? null : line.match(verdictPattern);
     const reviewer=!signed || /主控|独审|controller|coordinator|verifier|reviewer/i.test(signed) || signed===controller;
     if(verdict?.[2] && reviewer && !owner){
       const file=fileIn(verdict[2])??cleanFile(parts(verdict[2])[0]);
@@ -277,7 +369,6 @@ export function taskActivity(item, brief='', routes=[], available) {
   for(const o of outputs.values()){
     if(['accepted','submitted'].includes(o.state)&&o.file&&!hasOutput(o.file))o.state='missing';
   }
-  const lines=(item.board??'').split(/\r?\n/);
   for(const s of seats.values()){
     const job=jobs.get(s.name);
     const terminalReceipt=job?.worker_id && lines.findLast(line=>
@@ -322,25 +413,16 @@ export function taskActivity(item, brief='', routes=[], available) {
 export function readActivity(ctx,item) {
   const names=Object.keys(item.files);
   const known=name=>Object.hasOwn(item.files,name) ? name : undefined;
-  const file=known(item.brief_file) ?? matchLayoutFile(ctx.config,'brief',names)
-    ?? names.find(name=>/^(任务书|brief)\.md$/i.test(name))
-    ?? names.find(name=>/^(任务书[-_]当前|brief[-_]current)\.md$/i.test(name));
+  const file=known(item.brief_file) ?? taskBriefFile(ctx.config, names);
   const roots=workspaceRoots(ctx.config);
-  const brief=file?fileText(securePath(roots,item.files[file])):'';
+  const briefDoc=taskDocument(item,file);
+  const brief=briefDoc.parts[0] ?? '';
   const processFile=known(item.process_file) ?? matchLayoutFile(ctx.config,'process',names);
   const board=known(item.board_file) ?? matchLayoutFile(ctx.config,'board',names);
-  const controllers=new Set([item.controller?.seat ?? item.controller?.engine].filter(Boolean));
-  const briefPlans=file?taskPlans(file,brief,{brief:true,controllers}):[];
-  const original=processFile?securePath(roots,item.files[processFile]):null;
-  const processPlans=original?taskPlans(processFile,fileText(original,TEXT_LIMIT,'head'),{controllers}):[];
-  if(original && lstatSync(original).size>TEXT_LIMIT){
-    const tail=taskPlans(processFile,fileText(original,TEXT_LIMIT,'tail'),{controllers,truncated:true});
-    for(const plan of tail){
-      if(!processPlans.some(previous=>previous.time===plan.time && previous.anchor===plan.anchor &&
-          previous.steps.length>=plan.steps.length)) processPlans.push(plan);
-    }
-  }
-  const plan=activePlan(briefPlans,processPlans);
+  const controllers=new Set([item.controller?.seat,item.controller?.engine,item.controller?.controller_id,
+    ...controllerClaims(ctx,item).flatMap(lead=>[lead.id,lead.engine,lead.name])].filter(Boolean));
+  const processDoc=taskDocument(item,processFile);
+  const {briefPlans,processPlans,plan}=taskPlanSet(briefDoc,processDoc,controllers);
   const available=registerPlanFiles(item,plan?.steps ?? []);
   const routes=taskRoutes(ctx,item.scope,item.directory);
   const pids=new Map(ctx.db.prepare("SELECT worker_id,pid FROM workers WHERE scope=? AND status='running'").all(item.scope)
@@ -352,20 +434,11 @@ export function readActivity(ctx,item) {
     return {...job,status:'unconfirmed'};
   });
   const activity=taskActivity({...item,workers},brief,routes,available);
+  if(briefDoc.clipped || processDoc.clipped)activity.partial=true;
   activity.runs=workers.map(job=>({
     id:job.worker_id, seat:job.name, state:job.status, startedAt:job.started_at, endedAt:job.ended_at,
   }));
-  activity.steps=stepProgress(item,plan,activity.outputs,available,board);
-  for (const step of activity.steps) {
-    if (!step.evidence || !step.output || !step.seat) continue;
-    const output = activity.outputs.find(o => o.file === step.output && o.seat === step.seat);
-    if (output) {
-      output.state = step.state;
-    } else {
-      activity.outputs.push({ file: step.output, title: step.title, seat: step.seat,
-        check: 'review', state: step.state, last: step.evidence.anchor });
-    }
-  }
+  projectDeliveries(item,plan,activity,available,board);
   activity.plan=plan?{source:plan.source,section:plan.section,anchor:plan.anchor}:null;
   activity.historicalPlans=[...briefPlans,...processPlans].filter(previous=>previous!==plan && previous.steps.length)
     .map(({source,section,anchor})=>({source,section,anchor}));
