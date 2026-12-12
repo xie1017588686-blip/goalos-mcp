@@ -1,5 +1,5 @@
 import { discoveryTools, leadTools } from './navigation-tools.mjs';
-import { buildInfo, readSource } from './navigation.mjs';
+import { buildInfo, controllerVersions, readSource } from './navigation.mjs';
 import { createInterface } from 'node:readline';
 import { getPendingLearningPayload, reviewLearningCandidate, triggerAutoLearning } from './auto-learn.mjs';
 import { actOnReturn, postMessage, postWorkerMessage, readBoard, inspectReturnReceipts, waitBoard, recordProgress } from './board.mjs';
@@ -424,6 +424,9 @@ export function getToolCatalog(controllerMode = false) {
   // on the controller connection, never based on client-supplied arguments.
   const read = READ_ONLY_TOOLS.map(tool => tool.name === 'source_read'
     ? { ...tool, run: (ctx,args) => readSource(ctx,args,{controller:true}) }
+    : tool.name === 'delivery_read'
+    ? { ...tool, description:tool.description+' The first list page also shows separate, unapproved review evidence when available.',
+        run:(ctx,args)=>args.path===undefined && args.version===undefined ? controllerVersions(ctx,args) : tool.run(ctx,args) }
     : tool.name === 'skill_read'
     ? { ...tool, run: (ctx, args) => readSkill(ctx, args, { controller: true }) }
     : tool.name === 'handoff'

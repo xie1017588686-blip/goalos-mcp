@@ -182,3 +182,26 @@ test('the overview opens task evidence and the checked version, labels skill ope
   assert.equal(root.nodes().find(n=>n.className?.includes('sw-stale')).open,false);
   assert.ok(root.nodes().some(n=>n.textContent==='Recheck required · Submitted original changed'));
 });
+
+test('the review shortcut opens only the cited material and keeps the plan and official state intact', async t=>{
+  const {appendNavigation}=await import('../src/ui/navigation-view.js');
+  globalThis.document={createElement:tag=>new Element(tag)};
+  t.after(()=>{delete globalThis.document;});
+  const opened=[];
+  const e={source:'inspect/notes.md',sha256:'a'.repeat(64)};
+  const item={scope:'task',snapshot:{current:{status:'none'},statement:{state:'review',evidence:[e,e]},
+    pending:[{text:'Inspect again'}],gaps:[]}};
+  const draw=()=>{
+    const root=new Element('main');
+    appendNavigation(root,item,{t:(_zh,en)=>en,fold:()=>new Element('details'),preview:(...args)=>opened.push(args)});
+    return root.nodes();
+  };
+  const controls=draw();
+  assert.match(controls.map(n=>n.textContent).join(' '),/No version registered.*Review materials.*no approval granted.*Unchecked on plan.*Inspect again/s);
+  const matches=controls.filter(n=>n.textContent===e.source);
+  assert.equal(matches.length,1);
+  matches[0].onclick();
+  assert.deepEqual(opened,[['task','source',e]]);
+  item.snapshot.statement.stale=true;
+  assert.ok(!draw().some(n=>n.textContent==='Review materials'));
+});

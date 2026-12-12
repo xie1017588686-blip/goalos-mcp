@@ -8,7 +8,7 @@ import { enrichWorkspaceProjects } from './task-lifecycle.mjs';
 import { controllerClaims, taskContinuity } from './continuity.mjs';
 import { blockedName, fileText, securePath } from './ui/fs-api.mjs';
 import { requireCurrentChat } from './worker-returns.mjs';
-import { onHold, readCurrent } from './deliverables.mjs';
+import { listVersions, onHold, readCurrent } from './deliverables.mjs';
 
 const hash = s => createHash('sha256').update(s).digest('hex');
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -235,6 +235,31 @@ export function decisionHistory(ctx,{scope,before_revision=Number.MAX_SAFE_INTEG
   const history=rows.map(row=>{const {stamp,...r}=JSON.parse(row.body);return r;});
   return {scope,history,next_before_revision:history.length===limit?history.at(-1).revision:null};
 }
+// A review can be useful before publication, or while a previous version
+// remains current. Never derive approval from a citation or a checkbox.
+export function controllerVersions(ctx,args) {
+  const versions=listVersions(ctx,args);
+  if (versions.offset || !diskScope(args.scope) || latest(ctx,args.scope)?.state!=='review') return versions;
+  const item=task(ctx,args.scope);
+  const assessment=checkedStatement(ctx,item,versions);
+  if (assessment?.state!=='review') return versions;
+  const {stale,revision,evidence}=assessment;
+  const seen=new Set();
+  const sources=[];
+  if (!stale) {
+    for (const {document,sha256} of evidence) {
+      if (seen.has(document)) continue;
+      seen.add(document);
+      sources.push({document,sha256});
+    }
+    // Surface supporting files buried below the plan, without listing siblings.
+    sources.sort((a,b)=>Number(b.document.includes('/'))-Number(a.document.includes('/')));
+  }
+  return {...versions,review:{revision,stale,sources,grants_approval:false,
+    note:stale ? 'Evidence changed. Recheck handoff before relying on this review.'
+      : 'Review evidence only. Use source_read with scope, document and sha256. Reconcile unchecked plan items with the evidence.'}};
+}
+
 export function taskSnapshot(ctx,item) {
   const {scope}=item;
   if (!diskScope(scope)) throw new Error('Expected a disk task.');

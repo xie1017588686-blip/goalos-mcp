@@ -49,11 +49,24 @@ export function appendNavigation(goal, item, { t, fold, source, preview }) {
     field(goal,currentTitle,t('待复验','Recheck required')+' · '+reason(current.reason),'alert');
   } else field(goal,currentTitle,t('尚未登记正式版本','No version registered'));
 
+  const reviewing = statement?.state === 'review' && !statement.stale;
+  const reviewFiles = reviewing ? statement.evidence.filter(e=>e.sha256) : [];
+  if (reviewFiles.length) {
+    const body=field(goal,t('复验材料','Review materials'),t('仅供核对，未据此定稿','For inspection only · no approval granted'));
+    const seen=new Set();
+    for (const e of reviewFiles) {
+      if (seen.has(e.source)) continue;
+      seen.add(e.source);
+      body.append(link(e.source,()=>preview(item.scope,'source',e)));
+    }
+  }
+
   if (criteria) field(goal,t('验收变更','Acceptance change')).append(note(criteria));
   const held = ['waiting','blocked'].includes(checkpoint?.phase);
   if (checkpoint) field(goal,phase(checkpoint.phase),null,held ? 'alert' : '').append(note(checkpoint));
   if (pending.length) {
     const body = field(goal,t('原单未勾选','Unchecked on plan'));
+    if (reviewing) body.append(make('small','',t('已有待验材料，请对照原件核实完成情况。','Review evidence is available. Check the originals before inferring completion.')));
     body.append(note(pending[0]));
     if (pending.length > 1) {
       const rest = fold('pending','sw-more',false);
@@ -70,9 +83,10 @@ export function appendNavigation(goal, item, { t, fold, source, preview }) {
     if (statement.acceptance) field(plan,t('验收依据','Acceptance criteria'),statement.acceptance);
     if (statement.remaining) field(plan,t('缺口','Remaining'),statement.remaining);
     if (statement.next_action) field(plan,statement.stale ? t('原计划','Prior plan') : t('下一步','Next action'),statement.next_action);
-    if (statement.evidence.length) {
+    const remainingEvidence = statement.evidence.filter(e=>!reviewFiles.includes(e));
+    if (remainingEvidence.length) {
       const body = field(plan,t('依据','Evidence'));
-      for (const e of statement.evidence) body.append(link(e.source,()=>e.sha256 ? preview(item.scope,'source',e) : source(e)));
+      for (const e of remainingEvidence) body.append(link(e.source,()=>e.sha256 ? preview(item.scope,'source',e) : source(e)));
     }
     if (statement.stale) plan.className += ' sw-stale';
     goal.append(plan);

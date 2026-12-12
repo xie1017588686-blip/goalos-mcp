@@ -160,3 +160,33 @@ test('an oversized source request returns a pinned first page; even a one-unit r
   assert.equal(text,readFileSync(path.join(dir,'process.md'),'utf8'));
   assert.throws(()=>call('learning_snapshot',true)(ctx,{project:'constructor'}),/known project/);
 });
+
+test('a successor can open review evidence without a release, but cannot mistake it for current work', t=>{
+  const {ctx,dir,scope}=setup(t);
+  const folder=path.join(dir,'follow-up');
+  mkdirSync(folder);
+  writeFileSync(path.join(folder,'report.md'),'Inspection only');
+  writeFileSync(path.join(folder,'private.md'),'Internal');
+  const read=call('source_read',true);
+  const versions=call('delivery_read',true);
+  const draft=read(ctx,{scope,document:'follow-up/report.md'});
+  const brief=read(ctx,{scope,document:'brief.md'});
+  claimController(ctx,{scope,controller_id:'lead',engine:'test'});
+  const entry={document:draft.document,sha256:draft.sha256,anchor:'Inspection'};
+  call('record_decision',true)(ctx,{scope,controller_id:'lead',goal:'Test',state:'review',expected_revision:0,
+    acceptance:'Frozen',remaining:'Handoff',next_action:'Read',
+    evidence:[{document:'brief.md',sha256:brief.sha256,anchor:'lease'},entry,{...entry,anchor:'only'}]});
+  const {total,version,status,review}=versions(ctx,{scope});
+  assert.equal(total,0);
+  assert.equal(status,'none');
+  assert.equal(version,null);
+  assert.equal(review.grants_approval,false);
+  assert.deepEqual(review.sources.map(x=>x.document),[draft.document,'brief.md']);
+  assert.equal(read(ctx,{scope,...review.sources[0]}).text,'Inspection only');
+  assert.equal(call('delivery_read')(ctx,{scope}).review,undefined);
+  appendFileSync(path.join(folder,'report.md'),' edited');
+  const changed=versions(ctx,{scope});
+  assert.equal(changed.review.stale,true);
+  assert.deepEqual(changed.review.sources,[]);
+  assert.equal(changed.status,'none');
+});

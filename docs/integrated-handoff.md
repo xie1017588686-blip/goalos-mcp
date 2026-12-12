@@ -28,6 +28,7 @@ description: 适用于交付看似齐全但收件人仍不能使用的场景。
 
 ## 从候选切到当前交付
 
+- 还没有正式版本时，进入复验阶段的主控可用 `record_decision` 引用补件的原句和摘要。工作台把引用的子目录材料放在「复验材料」。主控的 `delivery_read` 首页会单列 `review.sources`，可传入 `source_read`。原件变动时先重核，旧清单的未勾选项保留。复验引用不会自动签收、勾选或替换已发布版本。
 - 用 `return_receipts` 对照交件与验收依据。旧稿缺指纹时核对现有原件和历史旁证，不能补签过去的身份。对内容、用途、授权分别做出判断。文件身份一致只回答文件是否变过。
 - 取得定稿权限并完成逐件验收后，用 `delivery_update` 的 publish 传整批 `submission_ids`、`controller_id`、`scope` 与 `expected_version`。首版明确传 null，下一版传旧版本号。不会在首个文件通过时擅自切换其余文件。
 - 工单下的 `CURRENT.md` 是正式版本入口，链接至 `deliveries/versions/<version>/`。旧入口冲突、原件改动、已撤销审核、明确等待或依赖未解除时，请先核对。用 `delivery_read(scope)` 分页列版本，提供 `path` 和 `version` 查看当前文本。此处翻页以 Unicode 码点计。机器发布指工作区内的版本切换，外发、上线、部署仍需单独授权。
