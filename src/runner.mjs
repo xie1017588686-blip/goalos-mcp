@@ -6,8 +6,9 @@ import { promisify } from 'node:util';
 import { postMessage, readReturnReceipts, sendBoardReturns } from './board.mjs';
 import { assertAllowedCwd, ensureRuntimeLayout, preferredLayoutFile, resolveProject, validateScope } from './config.mjs';
 import { selectInjectedLearnings } from './learning.mjs';
-import { primeSeat } from './seat-routes.mjs';
-import { resolveRoleSkills } from './skills.mjs';
+import { primeSeat, resolveWorkerRole } from './seat-routes.mjs';
+import { fileText, securePath } from './ui/fs-api.mjs';
+import { recordWorkerSkills, resolveRoleSkills, workerRole } from './skills.mjs';
 import { bindBoardTask, diskScope, findWorkspaceItem } from './workspace.mjs';
 import { bindWorkerReturn, boardControllerTransport, chatForScope } from './worker-returns.mjs';
 
@@ -57,19 +58,20 @@ async function terminateChild(child, wrapped) {
   }
 }
 
-function formatInjectedLessons(lessons, en) {
+function formatInjectedLessons(lessons, en, task) {
   const scopeLabel = item => {
     const level = item.scope_level || (item.project === 'common' ? 'common' : 'project');
     if (en) return level === 'common' ? 'Common' : level === 'task' ? 'This task' : 'Project';
     return level === 'common' ? '通用' : level === 'task' ? '本任务' : '本项目';
   };
+  const prefix = item => task ? '#' + item.id + ' ' : '';
   return lessons.map(item => en
-    ? `- [${scopeLabel(item)}] ${item.pattern}: Do: ${item.good_example} | Avoid: ${item.bad_example} | Check: ${item.check_how}`
-    : `- 【${scopeLabel(item)}】${item.pattern}：建议：${item.good_example}｜避免：${item.bad_example}｜自检：${item.check_how}`
+    ? `- [${scopeLabel(item)}] ${prefix(item)}${item.pattern}: When: ${item.when_it_happens} | Limits: ${item.scope_limit} | Consider: ${item.good_example} | Avoid: ${item.bad_example} | Check: ${item.check_how}`
+    : `- 【${scopeLabel(item)}】${prefix(item)}${item.pattern}｜触发：${item.when_it_happens}｜限制：${item.scope_limit}｜建议：${item.good_example}｜避免：${item.bad_example}｜自检：${item.check_how}`
   ).join('\n');
 }
 
-function buildWorkerPrompt(ctx, project, role, taskPrompt, allowedCwd, en, { scope, task } = {}) {
+function buildWorkerPrompt(ctx, project, role, taskPrompt, allowedCwd, en, { task, lessons, skillBundle, scope }) {
   const sections = en ? [
     '[GoalOS Isolated Worker Assignment]',
     `Project: ${task?.project ?? project.id} | Role: ${role} | Allowed Working Directory: ${allowedCwd}`,
@@ -80,18 +82,19 @@ function buildWorkerPrompt(ctx, project, role, taskPrompt, allowedCwd, en, { sco
     `请仅在“${allowedCwd}”内工作。请勿修改无关项目或凭据，也不要派发其他工位。`,
   ];
 
-  const skillBundle = resolveRoleSkills(ctx.config, {
-    role,
-    projectName: task?.project ?? project.id,
-    projectId: project.id,
-    projectDir: task?.project_dir ?? project.root,
-  });
   if (skillBundle.text) {
     sections.push(en
       ? `--- Role Skill ---\n${skillBundle.text}\n--- End Role Skill ---`
       : `--- 角色规范 ---\n${skillBundle.text}\n--- 角色规范结束 ---`);
   }
 
+  if (task && skillBundle.catalog.length) {
+    const outline = skillBundle.catalog.map(({ id, name, description, truncated }) =>
+      JSON.stringify({ skill_id: id, name, description, truncated })).join('\n');
+    sections.push(en
+      ? `Skill directory (${skillBundle.catalog.length}/${skillBundle.catalog_size}). Use skill_read with scope "${scope}" to list more. Add skill_id to expand an applicable skill or clipped rule. Add reference_id for an example.\n${outline}`
+      : `技能目录（${skillBundle.catalog.length}/${skillBundle.catalog_size}）。用 skill_read 传 scope "${scope}" 查更多，按需加 skill_id 查看正文或截断的规则，再传 reference_id 查看案例。\n${outline}`);
+  }
   if (project.workerRules) {
     sections.push(en ? `Project Worker Rules Path: ${project.workerRules}` : `项目工位规则文件：${project.workerRules}`);
     if (existsSync(project.workerRules)) {
@@ -103,11 +106,13 @@ function buildWorkerPrompt(ctx, project, role, taskPrompt, allowedCwd, en, { sco
     }
   }
 
-  const lessons = scope ? selectInjectedLearnings(ctx, { scope, role }) : [];
   if (lessons.length > 0) {
+    if (task) sections.push(en
+      ? `For an assigned lesson's details use learning_history with scope "${scope}" and the numeric id after #.`
+      : `如需查看本单经验详情，可用 learning_history 传 scope "${scope}" 和 # 后的数字 id。`);
     sections.push(en
-      ? `--- Verified Lessons ---\n${formatInjectedLessons(lessons, true)}\n--- End Verified Lessons ---`
-      : `--- 已确认经验 ---\n${formatInjectedLessons(lessons, false)}\n--- 已确认经验结束 ---`);
+      ? `--- Verified Lessons ---\nUse only if applicable. Current requirements take priority.\n${formatInjectedLessons(lessons, true, task)}\n--- End Verified Lessons ---`
+      : `--- 已确认经验 ---\n仅在条件符合时参考，以本轮要求为准。\n${formatInjectedLessons(lessons, false, task)}\n--- 已确认经验结束 ---`);
   }
 
   sections.push(`--- ${en ? 'Task' : '任务'} ---\n${taskPrompt.trim()}`);
@@ -270,7 +275,13 @@ function startWorkerProcess(ctx, job) {
   child.stdout?.setEncoding('utf8').on('data', handleChunk);
   child.stderr?.setEncoding('utf8').on('data', handleChunk);
   child.stdin?.on('error', () => {});
-  child.stdin?.end(fullPrompt + '\n');
+  child.stdin?.end(fullPrompt + '\n', error => {
+    // A successful pipe write does not prove the engine used its contents.
+    if (!error && child.pid) withOpenDb(ctx, db => {
+      db.prepare('UPDATE worker_skill_runs SET input_sent_at=? WHERE worker_id=?')
+        .run(new Date().toISOString(), workerId);
+    });
+  });
 
   child.on('error', err => {
     if (settled || stopRequested) return;
@@ -335,7 +346,7 @@ export function dispatchWorker(ctx, {
   engine,
   cwd,
   prompt,
-  role = 'executor',
+  role: requestedRole,
   resume_worker_id,
   boardReply = false,
   gpu_lock = null,
@@ -376,6 +387,8 @@ export function dispatchWorker(ctx, {
   const outputNames=task ? [...prompt.matchAll(/(?:撰写|写一份(?:短稿|初稿)?|交付|提交|生成|补交|write|deliver|submit)\s*[《`]([^》`\r\n]+\.md)[》`]/gi)].map(m=>m[1]) : [];
   const output=new Set(outputNames).size===1 ? ' 《'+outputNames[0]+'》' : '';
   const cleanName = String(name || 'worker').replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 48);
+  const { role, source } = resolveWorkerRole(ctx, { scope, directory: task?.directory, seat: cleanName,
+    requested: requestedRole, resumeId: resume_worker_id });
   const boardFileName = task?.board_file ?? preferredLayoutFile(ctx.config, 'board');
   const processFileName = task?.process_file ?? preferredLayoutFile(ctx.config, 'process');
   const sourceBoard = task ? path.join(task.directory, boardFileName) : null;
@@ -391,7 +404,19 @@ export function dispatchWorker(ctx, {
   const submitRule = en
     ? `\nFor the actual final submission, use GoalOS board_post with scope "${scope}", kind "submission", your signed Markdown, and artifact_path relative to the task (if any). This writes the original board. Use kind "note" for progress or replies. If unavailable, use the original board and mark the submission as a manual return.`
     : `\n实际交稿请用 GoalOS board_post，scope 为 "${scope}"，kind 为 "submission"，text 为署名 Markdown，有原件时 artifact_path 填任务内相对路径。该调用写入同一张原留言板。进度及答复用 kind "note"。工具不可用时写回原板并注明手工回传。`;
-  const fullPrompt = buildWorkerPrompt(ctx, project, role, task ? recordRule+replyRule+submitRule+'\n\n'+prompt : prompt, targetCwd, en, { scope, task });
+  // Never rank on boilerplate. A continuation alone has no topic, so use
+  // only this work order's brief and the same seat's earlier assignment.
+  const retrieval = lessonContext(ctx, { scope, task, role, seat: cleanName, prompt });
+  const lessons = selectInjectedLearnings(ctx, { scope, role, text: retrieval });
+  const promptLessons = JSON.stringify(lessons.map(({ id, updated_at }) => ({ id, updated_at })));
+  const skillBundle = resolveRoleSkills(ctx.config, {
+    role,
+    projectName: task?.project ?? project.id,
+    projectId: project.id,
+    projectDir: task?.project_dir ?? project.root,
+    includeCatalog: !!task,
+  });
+  const fullPrompt = buildWorkerPrompt(ctx, project, role, task ? recordRule+replyRule+submitRule+'\n\n'+prompt : prompt, targetCwd, en, { lessons, task, skillBundle, scope });
   const startedAt = new Date().toISOString();
   const lockKey = gpu_lock ? String(gpu_lock) : null;
 
@@ -400,21 +425,22 @@ export function dispatchWorker(ctx, {
   );
 
   const insertWorker = () => ctx.db.prepare(
-    `INSERT INTO workers (worker_id, scope, name, engine, cwd, session_id, gpu_lock, status, log_path, prompt_preview, started_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(workerId, scope, cleanName, engine, targetCwd, resumeSessionId, lockKey, lockBusy ? 'queued' : 'running', logPath, prompt.trim().slice(0, 160), startedAt);
+    `INSERT INTO workers (worker_id, scope, name, engine, cwd, session_id, gpu_lock, status, log_path, prompt_preview, started_at, prompt_lessons)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(workerId, scope, cleanName, engine, targetCwd, resumeSessionId, lockKey, lockBusy ? 'queued' : 'running', logPath, prompt.trim().slice(0, 160), startedAt, promptLessons);
   let returnProof;
-  if (sourceBoard) {
-    ctx.db.exec('BEGIN IMMEDIATE');
-    try {
-      insertWorker();
+  ctx.db.prepare('BEGIN IMMEDIATE').run();
+  try {
+    insertWorker();
+    recordWorkerSkills(ctx.db, { workerId, role, source, skills: skillBundle.audit, startedAt });
+    if (sourceBoard) {
       returnProof = bindWorkerReturn(ctx, { scope, workerId, sourceBoard, notifyOrigin: notify_origin === true, transport: returnTransport });
-      ctx.db.exec('COMMIT');
-    } catch (error) {
-      ctx.db.exec('ROLLBACK');
-      throw error;
     }
-  } else insertWorker();
+    ctx.db.prepare('COMMIT').run();
+  } catch (error) {
+    ctx.db.prepare('ROLLBACK').run();
+    throw error;
+  }
 
   postMessage(ctx, {
     scope,
@@ -516,4 +542,21 @@ export async function stopWorker(ctx, { scope, worker_id, reason }) {
     }
   }
   return byId.get(scope, worker_id);
+}
+
+const continuation = /^(?:继续(?:吧|做|执行|上次的)?|接着做|按原计划继续|resume|continue|go (?:ahead|on)|keep going)[\s.!。！]*$/iu;
+
+function lessonContext(ctx, { scope, task, role, seat, prompt }) {
+  if (!continuation.test(prompt.trim()) || ctx.config.autoLearn.maxInject === 0) return prompt;
+  const recent = ctx.db.prepare(`SELECT worker_id, prompt_preview FROM workers WHERE scope=? AND name=?
+    ORDER BY started_at DESC,rowid DESC LIMIT 20`).all(scope, seat);
+  const prior = recent.find(row => row.prompt_preview && !continuation.test(row.prompt_preview.trim())
+    && workerRole(ctx, scope, row.worker_id) === role);
+  let brief = '';
+  if (task?.brief_file) {
+    try {
+      brief = fileText(securePath([task.directory], task.files[task.brief_file]), 8192, 'head');
+    } catch { /* An optional retrieval hint must not block a dispatch. */ }
+  }
+  return [task?.task, brief, prior?.prompt_preview].filter(Boolean).join(' ');
 }

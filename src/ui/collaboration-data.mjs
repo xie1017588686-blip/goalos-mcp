@@ -6,6 +6,7 @@ import { matchLayoutFile, workspaceRoots } from '../config.mjs';
 import { fileText, securePath } from './fs-api.mjs';
 import { controllerClaims } from '../continuity.mjs';
 import { seatDuties } from '../seat-duties.mjs';
+import { documentNote, excerpt, localName, navigationData } from './navigation-data.mjs';
 
 const processLimit = 131072;
 export const EVIDENCE_TEXT_LIMIT = 4 * 1024 * 1024;
@@ -13,15 +14,7 @@ const nestedMarkdown = /^[\p{L}\p{N}_ -][\p{L}\p{N}_. -]*(?:\/[\p{L}\p{N}_ -][\p
 
 // Only task documents are navigation targets. Never send skill paths or external rules to the browser.
 function overviewContext({ files, continuity, controller_rules = [] }) {
-  const localName = name => typeof name === 'string' && !path.win32.isAbsolute(name) && !name.split(/[\\/]/).includes('..');
-  const excerpt = text => text.replace(/(^|[\s("'=\x60：，、（《]|:(?!\/\/)|<(?!\/[\w-]+>))(?:[a-z]:)?[\\/][^\s"'\x60<>，。）》)]+/giu, '$1[…]');
-  const note = entry => {
-    if (!entry || !localName(entry.source) || !Object.hasOwn(files,entry.source)) return null;
-    const { source, text, anchor, partial } = entry;
-    return { source, text:excerpt(text),
-      ...(anchor && excerpt(anchor) === anchor && { anchor }),
-      ...(partial && { partial:true }) };
-  };
+  const note = entry => documentNote(files,entry);
   const notes = entries => (entries ?? []).map(note).filter(Boolean);
   const rules = controller_rules.filter(rule => rule.tier === 'project' && rule.text?.trim())
     .map(({ tier, label, text, truncated }) => ({
@@ -38,11 +31,12 @@ function overviewContext({ files, continuity, controller_rules = [] }) {
 }
 
 // The overview and graph subscribe to projections. History and original documents are opened on demand.
-export function panelSnapshot(item, view) {
+export function panelSnapshot(item, view, audits, titles) {
   if (!item) return item;
+  const files = Object.fromEntries(Object.keys(item.files).map(name=>[name,true]));
   if (!['overview','graph'].includes(view)) {
-    const { skills_loaded, controller_rules, continuity, ...detail } = item;
-    return detail;
+    const { project, task, scope, controller, board, board_file, board_partial, process_file, activity, collaboration } = item;
+    return { project, task, scope, controller, board, board_file, board_partial, process_file, activity, collaboration, files };
   }
   const { overview, panel, events, actors, partial } = item.collaboration;
   const ids = view === 'graph' ? new Set(panel.transfers) : new Set([panel.lastReport,
@@ -50,8 +44,9 @@ export function panelSnapshot(item, view) {
     ...events.filter(event => ['progress','blocked','recovered'].includes(event.kind)).slice(-3).map(event => event.id)]);
   const compact = event => ({ ...event, text: event.text.slice(0, 240), preview: event.preview?.slice(0, 160) });
   const boardName = item.board_file ?? Object.keys(item.files).find(name => /^(board|留言板)\.md$/i.test(name));
-  return { project: item.project, task: item.task, scope: item.scope, files: Object.fromEntries(Object.keys(item.files).map(name => [name,true])),
+  return { project: item.project, task: item.task, scope: item.scope, files,
     ...(view === 'overview' && overviewContext(item)),
+    ...(view === 'overview' && item.snapshot && { snapshot:navigationData(item, audits, titles) }),
     activity: { goal: item.activity.goal, partial: item.activity.partial, steps: item.activity.steps,
       runs: item.activity.runs?.map(({id,seat,state,startedAt,endedAt}) => ({id,seat,state,startedAt,endedAt})),
       members: item.activity.members.map(({name,state,controller,model,effort,assignment,brief,selectable,delivery}) => ({name,state,controller,model,effort,assignment,brief,selectable,delivery})),

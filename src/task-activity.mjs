@@ -1,5 +1,5 @@
 import { taskBriefFile } from './workspace.mjs';
-import { diskBoardPosts } from './board.mjs';
+import { controllerClaims, diskBoardPosts } from './board.mjs';
 import { taskRoutes } from './seat-routes.mjs';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
@@ -15,20 +15,23 @@ const receipt = new RegExp('^('+seatPattern+')(接单|交稿|回稿|回传|阻�
 
 const planHeading = /^(?:(当前|现行|最新|本轮)\s*)?(?:执行步骤|任务步骤|步骤|执行计划|任务计划|实施计划|计划|任务清单|工作清单|执行顺序|steps|plan|checklist)$/iu;
 const englishPlan = /^(current|latest)\s+(steps|plan|checklist)$/i;
-const historicalHeading = /^(?:历史|旧(?:版|任务|步骤|计划|清单)|往期|已归档|归档|工位|子(?:任务|工位)|history\b|historical\b|old\b|archived\b|worker\b|subtask\b)/iu;
+// An imported document can restart its headings at any level. Its "Current
+// plan" belongs to the quoted document until the next signed work record.
+export const quotedDocument = /^(?:#{1,6}\s+|(?=[^：:\n]{1,32}[：:]\s*$))(?:引用|摘录|旧资料|旧记录|历史资料|历史引用|示例|quoted\b|example\b|archived (?:copy|document)\b)/iu;
+export const historicalHeading = /^(?:历史|旧(?:版|任务|步骤|计划|清单)|往期|已归档|归档|工位|子(?:任务|工位)|history\b|historical\b|old\b|archived\b|worker\b|subtask\b)/iu;
 const historicalPlan = /^(?:历史|旧版?|往期|归档|(?:archived|historical|old)\s+)\s*(.+)$/iu;
 const planRow = /^\s{0,3}(?:(\d+)[.、)）]\s*|([①-⑳])\s*|[-*+]\s+)(?:\[([ xX])\]\s*)?(\S.*)$/u;
 const signedRecord = /^(?:#{1,6}\s+)?(\d{4}-\d\d-\d\dT\S+)\s+·\s+(.+)$/u;
 
 function taskPlans(source, text, { brief = false, controllers = new Set(), truncated = false } = {}) {
   const plans = [], headings = [];
-  let record = null, plan = null, fence = '', goalLine = '';
+  let record = null, plan = null, fence = '', goalLine = '', quoted = false;
   function open(section, anchor, authority, named = false) {
     plan = { source, section, anchor, authority, named, time: record?.time ?? null, goalLine, steps: [] };
     plans.push(plan);
   }
   if (brief) open('', '', 'brief');
-  for (const line of text.split(/\r?\n/)) {
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
     const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
     if (marker) {
       if (!fence) fence = marker;
@@ -42,11 +45,14 @@ function taskPlans(source, text, { brief = false, controllers = new Set(), trunc
       const controller = controllers.has(author) ||
         /^(?:controller|主控)(?:\s*\([^)]*\))?$|(?:\s+主控|[（(][^）(),，]*主控[）)])$/iu.test(author);
       record = { time: signed[1], controller };
+      quoted = false;
       headings.length = 0;
       plan = null;
       goalLine = '';
       continue;
     }
+    if (line.trim() === '<!-- goalos:actor worker -->' || quotedDocument.test(line.trim())) quoted = true;
+    if (quoted) { plan = null; continue; }
     const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*$/u);
     if (heading) {
       const [, marks, title] = heading;
@@ -78,13 +84,49 @@ function taskPlans(source, text, { brief = false, controllers = new Set(), trunc
     const step = line.match(planRow);
     if (step && (step[1] || step[2] || step[3] !== undefined || plan.named)) {
       const [, number, circled, mark, title] = step;
-      plan.steps.push({ source, section: plan.section, anchor: line, number: number ?? circled ?? '',
+      plan.steps.push({ source, section: plan.section, anchor: line, ...(!truncated && { line:index + 1 }), number: number ?? circled ?? '',
         checked: mark === undefined ? null : mark !== ' ', title: title.trim() });
     } else if (plan.steps.length) {
       plan = null;
     }
   }
   return plans;
+}
+
+// Keep the panel and the controller on the same plan, including signatures
+// from earlier controllers. A file larger than the scan budget is explicitly
+// incomplete. Cap both bytes and line count (a very short line can repeat).
+export function taskDocument(item, name) {
+  if (!name || !Object.hasOwn(item.files, name)) return { name, parts: [] };
+  const file = securePath([item.directory], item.files[name]);
+  const size = lstatSync(file).size;
+  const budget = 8 * TEXT_LIMIT;
+  const limit = 100_000;
+  const head = fileText(file, size > budget ? budget / 2 : budget, 'head');
+  let end = -1;
+  for (let n = 0; n < limit; n++) {
+    end = head.indexOf('\n', end + 1);
+    if (end < 0) break;
+  }
+  if (end < 0 && size <= budget) return { name, parts: [head] };
+  const tail = size > budget ? fileText(file, budget / 2, 'tail') : head.slice(end + 1);
+  let start = tail.length;
+  for (let n = 0; n < limit; n++) {
+    start = tail.lastIndexOf('\n', start - 1);
+    if (start <= 0) break;
+  }
+  const prefix = end < 0 ? head.lastIndexOf('\n') : end;
+  return { name, parts: [head.slice(0, Math.max(0, prefix)), tail.slice(start + 1)], clipped: true };
+}
+
+export function taskPlanSet(briefDoc, processDoc, controllers) {
+  // The tail of a clipped brief might be nested in an archived section.
+  // Only dated, signed updates can establish a new plan in a process tail.
+  const briefPlans = briefDoc.parts.length
+    ? taskPlans(briefDoc.name, briefDoc.parts[0], { brief: true, controllers }) : [];
+  const processPlans = processDoc.parts.flatMap((part, index) =>
+    taskPlans(processDoc.name, part, { controllers, truncated: index > 0 }));
+  return { briefPlans, processPlans, plan: activePlan(briefPlans, processPlans) };
 }
 
 function plannedOutput(title) {
@@ -373,21 +415,14 @@ export function readActivity(ctx,item) {
   const known=name=>Object.hasOwn(item.files,name) ? name : undefined;
   const file=known(item.brief_file) ?? taskBriefFile(ctx.config, names);
   const roots=workspaceRoots(ctx.config);
-  const brief=file?fileText(securePath(roots,item.files[file])):'';
+  const briefDoc=taskDocument(item,file);
+  const brief=briefDoc.parts[0] ?? '';
   const processFile=known(item.process_file) ?? matchLayoutFile(ctx.config,'process',names);
   const board=known(item.board_file) ?? matchLayoutFile(ctx.config,'board',names);
-  const controllers=new Set([item.controller?.seat ?? item.controller?.engine].filter(Boolean));
-  const briefPlans=file?taskPlans(file,brief,{brief:true,controllers}):[];
-  const original=processFile?securePath(roots,item.files[processFile]):null;
-  const processPlans=original?taskPlans(processFile,fileText(original,TEXT_LIMIT,'head'),{controllers}):[];
-  if(original && lstatSync(original).size>TEXT_LIMIT){
-    const tail=taskPlans(processFile,fileText(original,TEXT_LIMIT,'tail'),{controllers,truncated:true});
-    for(const plan of tail){
-      if(!processPlans.some(previous=>previous.time===plan.time && previous.anchor===plan.anchor &&
-          previous.steps.length>=plan.steps.length)) processPlans.push(plan);
-    }
-  }
-  const plan=activePlan(briefPlans,processPlans);
+  const controllers=new Set([item.controller?.seat,item.controller?.engine,item.controller?.controller_id,
+    ...controllerClaims(ctx,item).flatMap(lead=>[lead.id,lead.engine,lead.name])].filter(Boolean));
+  const processDoc=taskDocument(item,processFile);
+  const {briefPlans,processPlans,plan}=taskPlanSet(briefDoc,processDoc,controllers);
   const available=registerPlanFiles(item,plan?.steps ?? []);
   const routes=taskRoutes(ctx,item.scope,item.directory);
   const pids=new Map(ctx.db.prepare("SELECT worker_id,pid FROM workers WHERE scope=? AND status='running'").all(item.scope)
@@ -399,6 +434,7 @@ export function readActivity(ctx,item) {
     return {...job,status:'unconfirmed'};
   });
   const activity=taskActivity({...item,workers},brief,routes,available);
+  if(briefDoc.clipped || processDoc.clipped)activity.partial=true;
   activity.runs=workers.map(job=>({
     id:job.worker_id, seat:job.name, state:job.status, startedAt:job.started_at, endedAt:job.ended_at,
   }));

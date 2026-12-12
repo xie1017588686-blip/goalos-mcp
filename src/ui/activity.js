@@ -9,7 +9,7 @@ const labels = {
   failed:['执行失败','Failed'],stopped:['已停止','Stopped'],retired:['已退役','Retired'],ended:['进程已结束','Process ended'],
   unconfirmed:['运行状态待核实','Unconfirmed process'],no_receipt:['已退出 · 未交稿','Exited without delivery']
 };
-export function activityControls({showDocument,showMessage,showBoard,showContext}) {
+export function activityControls({showDocument,showMessage,showBoard,showContext,preview}) {
   let item, en=false, readOnly=true, health='offline', sending=false, starting=false, previousScope,signature='';
   let faces=new Map(), reachable=true;
   const t=(zh,english)=>en?english:zh;
@@ -87,7 +87,7 @@ export function activityControls({showDocument,showMessage,showBoard,showContext
   }
   $('members').onclick=()=>{roster();$('roster').showModal();};
   $('close-roster').onclick=()=>$('roster').close();
-  const overview=overviewView({t,label,showDocument,showContext});
+  const overview=overviewView({t,label,showDocument,showContext,preview});
   function render(next,nextItem,faceMap) {
     item=nextItem;faces=faceMap;en=next.lang==='en';readOnly=next.readOnly;
     const a=item?.activity??{members:[],outputs:[],goal:''};
@@ -103,7 +103,7 @@ export function activityControls({showDocument,showMessage,showBoard,showContext
     const events=item?.collaboration?.events;
     const process=events?.filter(event=>['progress','blocked','recovered'].includes(event.kind));
     const changed=JSON.stringify([item?.scope,a,events?.at(-1),item?.collaboration?.panel?.lastReport,process,
-      item?.collaboration?.overview,item?.continuity,item?.controller_rules,en,readOnly]);
+      item?.collaboration?.overview,item?.continuity,item?.controller_rules,item?.snapshot,en,readOnly]);
     if(changed!==signature){
       signature=changed;
       const prev=$('recipient').value;

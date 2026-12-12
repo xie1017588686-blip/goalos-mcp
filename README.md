@@ -6,13 +6,17 @@ GoalOS 把本地 Markdown 工作区接到 MCP 和浏览器。工位照常签收�
 
 ## 主控如何接手
 
+**1.0 草稿**　从 `workspace_map` 找项目与工单，`handoff` 看当前交付和缺口，`source_read` 核原件，`skill_read` 选方法。工作台显示同一组事实与最近的主控判断。[接手、签认、历史恢复及长任务验收](docs/integrated-handoff.md)。
+
+首次使用草稿请复制运行目录，勿让两个版本共写旧库。迁移前生成的自动备份只覆盖 SQLite。[回退方法](docs/lesson-replay.md)。
+
 讨论想法时可以先查原件、比较方案，按授权做小样。主控说明哪些证据会改变建议，向你确认会影响交付的取舍。范围和验收确定后，主控在授权内推进、核验和返工。其他值得保留的方向在原过程里记下重看条件。任务授权和工位执行方式沿用原设置。
 
 内置主控的启动和交接共用同一段指导。待审经验可在 `handoff(scope)` 和 `claim_controller` 查看，`board_wait` 和已启用的聊天回传仍会通知新草案。日常读板、查原件和收件不再重复附带草案。常规建议留到验收或复盘，是否采纳及生效范围仍由 Owner 决定。
 
 复杂任务先商定使用场景、必须满足的条件和可观察的结果，再用小样检验标准能否识别表面合格的失败，也给不同的可行解法留出空间。主控在授权内可补充保护原目标所必需的检查、记录依据并自主返修。可选优化不阻断交付，改变目标或投入规模须有明确授权。主控按证据说明已验证的用途、缺口和下一步。这些判断由主控作出。
 
-磁盘任务的接班入口会带回任务书、最早的定向留言、变更与退修摘录。概览可跳回原件，项目规则按需展开。[用隔离工作区复现交接和版本对照](docs/workspace-lab.md)。
+磁盘工单的交接入口会带回任务书、派单、验收变更、待办与交班摘录。概览可跳回原件，项目规则按需展开。[用隔离工作区复现交接和版本对照](docs/workspace-lab.md)。
 
 ## 启动
 
@@ -32,6 +36,8 @@ node --experimental-sqlite bin/goalos-mcp.mjs new-task 示例项目 新任务 --
 所有目录命名规则（`layout.taskDirs`、`layout.files`、`layout.ignoreDirs`）、跨盘挂载项目（`extraProjects`）、三层 Skill（`skills`）与自动学习策略（`autoLearn`）均在 `~/.goalos/config.json` 里按 JSON 配置，不写死路径。[配置示例](templates/goalos.config.example.json)
 
 看板内置 **「经验」** 标签页，实时展示后台学习运行状态、待确认经验草案、已生效经验库与可视化配置开关（自动闭环学习、后台空闲增量扫盘、学习引擎切换与一键立即复盘）。自动学习在后台提炼草案。Owner 在聊天或看板确认采纳及生效范围后，经验才会用于后续工作。[主控技能](skills/goalos-controller/SKILL.md) · [执行技能](skills/goalos-executor/SKILL.md) · [核验技能](skills/goalos-verifier/SKILL.md) · [工作台技能](skills/goalos-workbench/SKILL.md)
+
+[经验自动加载与离线回放](docs/lesson-replay.md)说明了按任务匹配、关闭注入、旧库升级及新旧版本对比。
 
 在 MCP 客户端登记以下命令，把示例路径换成实际检出位置：
 

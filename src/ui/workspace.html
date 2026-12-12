@@ -4,7 +4,7 @@
 <body class="workbench"><aside id="sidebar"><div class="brand"><i class="logo" aria-hidden="true"></i>GoalOS</div>
 <div class="nav-search-wrap"><input type="search" id="nav-search" autocomplete="off" aria-label="搜索项目与历史工单 / Search projects and history"></div>
 <h2 data-i="projects"></h2><nav id="projects"></nav>
-<footer><button id="watch-start"><span class="live-dot"></span><span id="connection" role="status"></span></button></footer></aside>
+<footer><small id="running-build"></small><button id="watch-start"><span class="live-dot"></span><span id="connection" role="status"></span></button></footer></aside>
 <button id="scrim" hidden aria-label="关闭项目导航 / Close navigation"></button>
 <main><header><button id="menu" aria-expanded="false" aria-controls="sidebar" data-i="projects"></button><div class="context"><b id="crumb"></b><div class="heading"><h1 id="title">GoalOS</h1><div class="heading-controls"><button id="task-state-btn" type="button" hidden></button><button id="learning-status" type="button" hidden></button><button id="delivery-status" type="button" hidden></button><button id="members" aria-haspopup="dialog"></button></div></div></div></header>
 <details id="progress"><summary><span id="running-count"></span><span id="completed-count"></span></summary><div id="progress-content"></div></details>
@@ -31,4 +31,10 @@
 <section id="learning-view" hidden aria-label="经验与学习 / Learnings"></section>
 <section id="project-view" hidden aria-label="项目工单与依赖 / Project work orders"></section>
 </section></section>
-</main><dialog id="roster"><div class="dialog-head"><h2 id="roster-title"></h2><button id="close-roster" type="button"></button></div><div id="roster-list"></div></dialog></body></html>
+</main><dialog id="roster"><div class="dialog-head"><h2 id="roster-title"></h2><button id="close-roster" type="button"></button></div><div id="roster-list"></div></dialog>
+<dialog id="published" aria-labelledby="published-title">
+  <div class="dialog-head"><h2 id="published-title"></h2><button id="published-close" type="button"></button></div>
+  <small id="published-version"></small>
+  <pre id="published-content" tabindex="0"></pre>
+  <button id="published-more" type="button" hidden></button>
+</dialog></body></html>

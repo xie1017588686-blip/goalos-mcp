@@ -2,6 +2,7 @@ const make = (tag, cls = '', text = '') => Object.assign(document.createElement(
 
 const copy = {
   zh: {
+    recorded: n => `记录 ${n} 次`,
     title: '经验与自动学习',
     running: '后台学习运行中',
     idle: '学习空闲',
@@ -23,13 +24,14 @@ const copy = {
     runsTitle: '最近学习运行记录',
     noRuns: '尚无后台学习运行记录。',
     noItems: '当前筛选下暂无经验记录。',
+    noEvidence: '本单未核实该原件',
     approve: '确认生效',
     reject: '作废',
     restore: '恢复生效',
     deprecate: '停用',
     scopeLabel: '生效范围',
     scopes: { task: '本任务', project: '本项目', common: '通用' },
-    roles: { controller: '主控', executor: '执行', verifier: '核验', all: '全角色' },
+    roles: { controller: '主控', executor: '执行', verifier: '核验', research: '研究', all: '全角色' },
     triggers: {
       acceptance: '主控验收',
       chat_correction: '聊天纠偏',
@@ -70,6 +72,7 @@ const copy = {
     initDone: '工作区已初始化，正在刷新…',
   },
   en: {
+    recorded: n => `Recorded ${n} times`,
     title: 'Learnings & Auto-Learning',
     running: 'Learning running',
     idle: 'Idle',
@@ -91,13 +94,14 @@ const copy = {
     runsTitle: 'Recent Learning Runs',
     noRuns: 'No learning runs recorded yet.',
     noItems: 'No lessons match this filter.',
+    noEvidence: 'No verified source in this task',
     approve: 'Approve',
     reject: 'Reject',
     restore: 'Restore',
     deprecate: 'Deprecate',
     scopeLabel: 'Scope',
     scopes: { task: 'This task', project: 'Project', common: 'Common' },
-    roles: { controller: 'Controller', executor: 'Executor', verifier: 'Verifier', all: 'All roles' },
+    roles: { controller: 'Controller', executor: 'Executor', verifier: 'Verifier', research: 'Research', all: 'All roles' },
     triggers: {
       acceptance: 'Acceptance',
       chat_correction: 'Chat correction',
@@ -161,12 +165,26 @@ function fmtTime(iso) {
   return d.toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
+export function filteredLessons(data, filter) {
+  const verified = data.verified ?? [];
+  switch (filter) {
+    case 'relevant': return verified.filter(i => i.relevant_to_scope);
+    case 'verified': return verified;
+    case 'common': return verified.filter(i => i.scope_level === 'common');
+    case 'project': return verified.filter(i => i.scope_level === 'project' && i.project === data.target_project);
+    case 'task': return verified.filter(i => i.scope_level === 'task' && i.project === data.target_project && i.task_scope === data.scope);
+    case 'unverified': return data.unverified ?? [];
+    case 'deprecated': return data.deprecated ?? [];
+    default: return [];
+  }
+}
+
 export function learningView(container, { openDocument, onWorkspaceInitialized } = {}) {
   let data = null;
   let currentScope = null;
   let currentItem = null;
   let language = 'zh';
-  let filter = 'relevant';
+  let filter = 'relevant', offset = 0;
   let feedback = '';
   let feedbackTone = 'info';
   let busy = false;
@@ -179,38 +197,40 @@ export function learningView(container, { openDocument, onWorkspaceInitialized }
   }
 
   async function refresh(scope, item, lang) {
-    if (scope !== undefined) currentScope = scope;
+    if (scope !== undefined && currentScope !== scope) { currentScope = scope; offset = 0; }
     if (item !== undefined) currentItem = item;
     if (lang) language = lang;
     const seq = ++fetchSeq;
-    const q = new URLSearchParams();
+    if (data && data.scope !== currentScope) {
+      data = null;
+      container.replaceChildren();
+    }
+    const q = new URLSearchParams({filter,offset:String(offset)});
     if (currentScope) q.set('scope', currentScope);
     try {
       const res = await fetch('/api/learning/overview?' + q);
       if (!res.ok) return;
       const next = await res.json();
       if (seq !== fetchSeq) return;
-      data = next;
+      data = next; offset = next.page?.offset ?? 0;
       draw();
     } catch { /* ignore transient network error */ }
   }
 
-  function renderEvidence(evidencePath, t) {
+  function renderEvidence(file, t) {
     const row = make('div', 'lrn-field');
     row.append(make('dt', '', t.fields.evidence));
     const dd = make('dd');
-    const files = currentItem?.files ?? {};
-    const matchedFile = Object.entries(files).find(([name, full]) =>
-      full === evidencePath || evidencePath?.endsWith('/' + name) || evidencePath?.endsWith('\\' + name) || name === evidencePath
-    );
-    if (matchedFile && openDocument) {
-      const link = make('button', 'action-link', matchedFile[0]);
+    const scope = data.scope;
+    const canOpen = () => file && scope && currentItem?.scope === scope && currentScope === scope
+      && Object.hasOwn(currentItem.files ?? {}, file);
+    if (canOpen() && openDocument) {
+      const link = make('button', 'action-link', file);
       link.type = 'button';
-      link.title = evidencePath;
-      link.onclick = () => openDocument(matchedFile[0]);
+      link.onclick = () => { if (canOpen()) openDocument(file); };
       dd.append(link);
     } else {
-      dd.textContent = evidencePath || '-';
+      dd.textContent = t.noEvidence;
     }
     row.append(dd);
     return row;
@@ -231,7 +251,7 @@ export function learningView(container, { openDocument, onWorkspaceInitialized }
       wrap.append(make('dt', '', label), make('dd', '', value));
       dl.append(wrap);
     }
-    dl.append(renderEvidence(item.evidence_path, t));
+    dl.append(renderEvidence(item.evidence_file, t));
     return dl;
   }
 
@@ -436,12 +456,13 @@ export function learningView(container, { openDocument, onWorkspaceInitialized }
         busy = true;
         draw();
         try {
-          await postApi('/api/learning/review', {
+          const approval = await postApi('/api/learning/review', {
             candidate_id: cand.candidate_id,
             action: 'approve',
             target_scope: scopeSelect.value,
           });
-          setFeedback(`${t.approve}: ${cand.pattern}`, 'ok');
+          if(approval.recorded?.snapshot_warning) snapshotWarning();
+          else setFeedback(`${t.approve} · ${cand.pattern}`, 'ok');
         } catch (err) {
           setFeedback(err.message, 'error');
         } finally {
@@ -474,29 +495,37 @@ export function learningView(container, { openDocument, onWorkspaceInitialized }
     return sec;
   }
 
+  function snapshotWarning() {
+    setFeedback(language==='en' ? 'Saved in the database. Retry only the JSON export with learning_snapshot.'
+      : '数据库已保存。JSON 快照未写入，只需用 learning_snapshot 重试导出。', 'error');
+  }
+
   function renderLibrary(t) {
     const sec = make('section', 'lrn-section');
     const head = make('div', 'lrn-section-head');
-    head.append(make('h3', 'lrn-section-title', `${t.libraryTitle} (${data.verified?.length ?? 0})`));
+    const list = filteredLessons(data, filter);
+    head.append(make('h3', 'lrn-section-title', `${t.libraryTitle} (${data.page?.total ?? list.length})`));
     const pills = make('div', 'lrn-pills');
     for (const key of ['relevant', 'verified', 'common', 'project', 'task', 'unverified', 'deprecated']) {
       const btn = make('button', 'lrn-pill', t.filters[key]);
       btn.type = 'button';
       btn.setAttribute('aria-pressed', String(filter === key));
-      btn.onclick = () => { filter = key; draw(); };
+      btn.onclick = () => { filter = key; offset = 0; refresh(); };
       pills.append(btn);
+    }
+    if (data.page?.total > 120) {
+      const button = (label, start) => {
+        const btn=make('button','lrn-pill',label);
+        btn.type='button';
+        btn.disabled=start==null || start<0;
+        btn.onclick=()=>{offset=start;refresh();};
+        pills.append(btn);
+      };
+      button(language==='en'?'Previous':'上一页',offset-120);
+      button(language==='en'?'Next':'下一页',data.page.next_offset);
     }
     head.append(pills);
     sec.append(head);
-
-    let list = [];
-    if (filter === 'relevant') list = (data.verified ?? []).filter(i => i.relevant_to_scope);
-    else if (filter === 'verified') list = data.verified ?? [];
-    else if (filter === 'common') list = (data.verified ?? []).filter(i => i.scope_level === 'common');
-    else if (filter === 'project') list = (data.verified ?? []).filter(i => i.scope_level === 'project');
-    else if (filter === 'task') list = (data.verified ?? []).filter(i => i.scope_level === 'task');
-    else if (filter === 'unverified') list = data.unverified ?? [];
-    else if (filter === 'deprecated') list = data.deprecated ?? [];
 
     if (!list.length) {
       sec.append(make('p', 'lrn-empty', t.noItems));
@@ -513,7 +542,7 @@ export function learningView(container, { openDocument, onWorkspaceInitialized }
         make('span', 'lrn-badge lrn-badge-scope', t.scopes[item.scope_level] ?? item.scope_level),
         make('span', 'lrn-badge', item.project_label || item.project),
         make('span', 'lrn-badge', t.roles[item.role] ?? item.role),
-        make('span', 'lrn-badge', `×${item.hit_count}`),
+        make('span', 'lrn-badge', t.recorded(item.hit_count)),
       );
       top.append(titleBox, tags);
       card.append(top, renderFields(item, t, false));
@@ -524,8 +553,9 @@ export function learningView(container, { openDocument, onWorkspaceInitialized }
           busy = true;
           draw();
           try {
-            await postApi('/api/learning/entry', { id: item.id, scope: currentScope, ...patch });
-            setFeedback(t.savedConfig, 'ok');
+            const saved=await postApi('/api/learning/entry', { id: item.id, scope: currentScope, ...patch });
+            if(saved.item?.snapshot_warnings?.length) snapshotWarning();
+            else setFeedback(t.savedConfig, 'ok');
           } catch (err) {
             setFeedback(err.message, 'error');
           } finally {

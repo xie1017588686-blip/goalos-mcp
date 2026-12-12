@@ -6,7 +6,11 @@ A local Markdown workbench for MCP clients and human readers. Workers acknowledg
 
 ## Controller handoff
 
-During discovery the controller checks original sources, compares viable alternatives and runs authorized prototypes. It surfaces decisions that change the outcome. Once scope and acceptance criteria are agreed, it works and reviews within that authority. A promising alternative can stay in the existing progress notes with a reason to revisit it. Worker execution and permissions are unchanged.
+**1.0 draft**　Use `workspace_map` for discovery, `handoff` for current work and outstanding evidence, `source_read` for originals and `skill_read` for optional methods. `record_decision` keeps versioned assessments separate from validated deliveries. Use `delivery_update` to switch a reviewed set together. [Operations and evaluation guide (Chinese)](docs/integrated-handoff.md).
+
+Use a separate copy of the runtime. The automatic backup before schema migration covers SQLite only. Keep the original runtime for rollback. Never share a writable database between versions. [Migration notes](docs/lesson-replay.md).
+
+During discovery the controller checks original sources, compares viable alternatives and runs authorized prototypes. It surfaces decisions that change the outcome. Once scope and acceptance criteria are agreed, it works and reviews within that authority. A promising alternative can stay in the existing progress notes with a reason to revisit it. Worker access to skills and lessons is scoped to the assignment.
 
 Startup and takeover use the same built-in controller brief. Full `handoff(scope)` and `claim_controller` responses include pending lessons. New drafts still reach `board_wait` and configured chat notifications. Routine board, document and receipt reads omit repeated drafts. Defer ordinary suggestions to review and wait for explicit Owner approval of the lesson and its scope.
 
@@ -32,6 +36,8 @@ node --experimental-sqlite bin/goalos-mcp.mjs new-task starter-project next-task
 Directory conventions (`layout.taskDirs`, `layout.files`, `layout.ignoreDirs`), external project mounts (`extraProjects`), three-tier Skills (`skills`), and async auto-learning (`autoLearn`) are all JSON-configurable in `~/.goalos/config.json`. [Example config](templates/goalos.config.example.json)
 
 The browser workbench includes a **Learnings** tab with live toggles (auto closed-loop learning, optional background idle delta scan, engine selection, and one-click manual review), a pending-review queue, verified lessons library, and recent run logs. Background learning runs asynchronously and surfaces candidates to the controller for non-interrupting user confirmation before activating by scope (`task` / `project` / `common`). [Controller skill](skills/goalos-controller/SKILL.md) · [Executor skill](skills/goalos-executor/SKILL.md) · [Verifier skill](skills/goalos-verifier/SKILL.md) · [Workbench skill](skills/goalos-workbench/SKILL.md)
+
+[Contextual lesson selection and offline replay](docs/lesson-replay.md) (Chinese). Back up the runtime before opening an old database. The scope-key migration changes the write contract. Set `autoLearn.maxInject` to 0 to disable automatic inclusion.
 
 Register this command with your MCP client, replacing the executable path with the actual absolute path:
 

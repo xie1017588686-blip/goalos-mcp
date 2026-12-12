@@ -209,6 +209,8 @@ test('three-tier skills and scoped verified learnings inject into workers while 
   recordLearning(ctx, { ...baseLesson, scope: taskB.scope, scope_level: 'task', role: 'executor', pattern: 'TASK_B_PRIVATE', verified_status: 'verified' });
   recordLearning(ctx, { ...baseLesson, scope: taskA.scope, scope_level: 'project', role: 'executor', pattern: 'STILL_UNVERIFIED', verified_status: 'unverified' });
 
+  assert.deepEqual(readHandoff(ctx, { scope: taskA.scope }).learnings, []);
+  writeFileSync(path.join(wsDir, 'proj', 'docs', 'tasks', 'task-a', 'brief.md'), 'During verification, inspect outputs.');
   // Handoff on task-a exposes verified lessons scoped properly
   const handoffA = readHandoff(ctx, { scope: taskA.scope });
   const handoffPatterns = handoffA.learnings.map(l => l.pattern);
@@ -219,7 +221,7 @@ test('three-tier skills and scoped verified learnings inject into workers while 
   assert.equal(handoffPatterns.includes('STILL_UNVERIFIED'), false);
 
   // Dispatch worker on task-a and check prompt log contains skills + scoped verified lessons only
-  const worker = dispatchWorker(ctx, { scope: taskA.scope, name: 'dev', engine: 'echo', prompt: 'Do task A' });
+  const worker = dispatchWorker(ctx, { scope: taskA.scope, name: 'dev', engine: 'echo', prompt: 'Do task A during verification' });
   for (let i = 0; i < 80 && ctx.activeProcesses.size > 0; i++) await delay(25);
   const log = readFileSync(worker.log_path, 'utf8');
   assert.match(log, /--- Role Skill ---/);
@@ -231,6 +233,19 @@ test('three-tier skills and scoped verified learnings inject into workers while 
   assert.match(log, /TASK_A_ONLY/);
   assert.doesNotMatch(log, /TASK_B_PRIVATE/);
   assert.doesNotMatch(log, /STILL_UNVERIFIED/);
+
+  assert.match(log, /When: During verification .*Limits: Always/);
+  const references = id => JSON.parse(ctx.db.prepare('SELECT prompt_lessons FROM workers WHERE worker_id=?').get(id).prompt_lessons);
+  assert.deepEqual(references(worker.worker_id), handoffA.learnings.map(({id, updated_at}) => ({id, updated_at})));
+  ctx.config.autoLearn.maxInject = 0;
+  assert.deepEqual(readHandoff(ctx, { scope: taskA.scope }).learnings, []);
+  ctx.config.autoLearn.maxInject = 8;
+  recordLearning(ctx, { ...baseLesson, scope: taskA.scope, pattern: 'board_post submission',
+    when_it_happens: 'artifact_path submission', verified_status: 'verified' });
+  const unrelated = dispatchWorker(ctx, { scope: taskA.scope, name: 'dev', engine: 'echo', prompt: 'Do task A' });
+  for (let i = 0; i < 80 && ctx.activeProcesses.size > 0; i++) await delay(25);
+  assert.deepEqual(references(unrelated.worker_id), []);
+  assert.doesNotMatch(readFileSync(unrelated.log_path, 'utf8'), /--- Verified Lessons ---/);
 
   // diskScope cleanup_scan & cleanup_stage work identically to registered projects
   ensureRuntimeLayout(ctx.config, taskA.project_id);

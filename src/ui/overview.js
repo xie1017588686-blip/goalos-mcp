@@ -1,3 +1,5 @@
+import { appendNavigation, inputHistory } from './navigation-view.js';
+
 const make = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
 
 function button(text, click, cls) {
@@ -33,11 +35,13 @@ function goalText(text) {
 
 function appendHandoff(goal, item, { t, fold, source }) {
   const current = item.collaboration.overview.goal;
-  const { brief, assignment, decisions = [], reviews = [], partial } = item.continuity ?? {};
+  const { brief, reviews = [], partial } = item.continuity ?? {};
+  const { assignment, decisions = [] } = item.snapshot ?? item.continuity ?? {};
   const links = make('div','sw-goal-links');
-  for (const file of new Set([current?.source, brief?.source])) {
+  for (const file of new Set([item.snapshot?.goal?.source, current?.source, brief?.source])) {
     if (!file || !Object.hasOwn(item.files,file)) continue;
-    const link = button(file,()=>source({source:file}),'sw-evidence');
+    const evidence = file === item.snapshot?.goal?.source ? item.snapshot.goal : {source:file};
+    const link = button(file,()=>source(evidence),'sw-evidence');
     const title = file === brief?.source ? t('查看原任务书','Open original brief') : t('查看目标原文','Open goal source');
     link.title = title;
     link.setAttribute('aria-label',title+' · '+file);
@@ -55,12 +59,12 @@ function appendHandoff(goal, item, { t, fold, source }) {
     return row;
   }
   const known = entry => entry?.text && Object.hasOwn(item.files,entry.source);
-  const repeated = new Set([goalText(current?.title),goalText(current?.description)]);
+  const repeated = new Set([goalText(current?.title),goalText(current?.description),goalText(item.snapshot?.goal?.text),goalText(item.snapshot?.criteria?.text)]);
   const changes = decisions.filter(entry=>known(entry) && !repeated.has(goalText(entry.text)));
   const feedback = reviews.filter(known);
   const decision = entry => note(entry,t('变更与留言','Changes and notes'));
   const review = entry => note(entry,t('以往反馈','Past feedback'),t('可能已修正','May be resolved'));
-  if (known(assignment)) goal.append(note(assignment,t('最早定向留言','First addressed note')));
+  if (known(assignment)) goal.append(note(assignment,item.snapshot ? t('派单依据','Assignment') : t('最早定向留言','First addressed note')));
   if (changes.length) goal.append(decision(changes[0]));
   if (feedback.length) goal.append(review(feedback[0]));
   const older = [...changes.slice(1).map(decision), ...feedback.slice(1).map(review)];
@@ -84,7 +88,7 @@ function appendHandoff(goal, item, { t, fold, source }) {
 }
 
 
-export function overviewView({ t, label, showDocument, showContext }) {
+export function overviewView({ t, label, showDocument, showContext, preview }) {
   let scope, selected = '';
   const closed = new Set();
   function fold(key, cls, initial) {
@@ -134,18 +138,20 @@ export function overviewView({ t, label, showDocument, showContext }) {
       return h;
     }
     const goal = make('section','sw-box sw-goal');
-    goal.append(make('small','','GOAL'),make('h2','',ov.goal?.title || item.task));
-    if (ov.goal?.description && ov.goal.description !== ov.goal.title) {
+    const goalNote = item.snapshot?.goal;
+    goal.append(make('small','',t('当前目标','Current goal')),make('h2','',goalText(goalNote?.text) || ov.goal?.title || item.task));
+    if (!goalNote && ov.goal?.description && ov.goal.description !== ov.goal.title) {
       const description = clean(ov.goal.description);
       const at = description.indexOf(ov.goal.title);
       const desc = (at < 0 ? description : description.slice(at + ov.goal.title.length)).replace(/^[\s，：:。—]+/u,'');
       if (desc) { const copy = make('p','',desc); copy.title = desc; goal.append(copy); }
     }
+    if (item.snapshot) appendNavigation(goal,item,{t,fold,source,preview});
     appendHandoff(goal,item,{t,fold,source});
     page.append(goal);
     const running = ov.active.filter(r=>r.state==='running' && match(r.seat));
     const live = make('section','sw-box sw-live');
-    live.append(sectionTitle('Running',running.length));
+    live.append(sectionTitle(t('运行中','Running'),running.length));
     for (const run of running) {
       const actor = actors.find(a=>a.id===run.seat), update = records.get(run.latest);
       live.append(row(actor?.assignment || run.seat, update ? eventSummary(update) : t('进程已确认运行','Process running'),run.seat,'running',update && (()=>source(update))));
@@ -155,6 +161,8 @@ export function overviewView({ t, label, showDocument, showContext }) {
       live.append(make('p','sw-empty',uncertain ? t('暂无确认运行的工位 · '+uncertain+' 个进程待核实',uncertain+' processes unconfirmed') : t('暂无工位运行','No confirmed running workers')));
     }
     page.append(live);
+    const history = inputHistory(item,{t,fold});
+    if (history) page.append(history);
     const steps = ov.checklistSteps || [];
     const scoped = steps.filter(s=>!s.seat || match(s.seat));
     const progress = ov.completion;
@@ -233,7 +241,7 @@ export function overviewView({ t, label, showDocument, showContext }) {
         card.append(make('div','sw-now',t('职责待识别','Responsibility unverified')));
       }
       const now = make('div','sw-now');
-      now.append(actor.assignment ? chip(actor.id) : make('b','','Now'),make('span','',last ? eventSummary(last) : label(actor.runtime || 'recorded')));
+      now.append(actor.assignment ? chip(actor.id) : make('b','',t('现况','Now')),make('span','',last ? eventSummary(last) : label(actor.runtime || 'recorded')));
       card.append(now); cards.push(card);
     }
     page.append(...cards.slice(0,2));

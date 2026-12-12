@@ -64,7 +64,51 @@ const collaboration = collaborationView(el('collaboration-view'), {
     if (selectedScope === scope) open(scope);
   },
 });
+function preview(scope, version, file) {
+  const modal = el('published');
+  const content = el('published-content');
+  const more = el('published-more');
+  const zh = state.lang === 'zh';
+  const abort = new AbortController();
+  let offset = 0;
+  modal.dataset.version = version;
+  modal.dataset.scope = scope;
+  modal.dataset.sha256 = file.sha256;
+  modal.onclose = () => abort.abort();
+  el('published-close').textContent = zh ? '关闭' : 'Close';
+  el('published-close').onclick = () => modal.close();
+  el('published-title').textContent = file.source;
+  el('published-version').textContent = version+' · SHA-256 '+file.sha256;
+  content.textContent = zh ? '核对中…' : 'Checking…';
+  more.textContent = zh ? '加载更多' : 'Load more';
+  more.hidden = true;
+  const load = async () => {
+    more.disabled = true;
+    try {
+      const query = new URLSearchParams({scope,version,path:file.path,offset});
+      const route=version==='source'?'citation':'published';
+      if(version==='source') query.set('sha256',file.sha256);
+      const response = await fetch('/api/workspace/'+route+'?'+query, { signal:abort.signal });
+      const page = await response.json();
+      if (!response.ok || page.sha256 !== file.sha256 || page.version !== version) throw new Error();
+      if (!offset) content.replaceChildren();
+      content.append(page.text);
+      offset = page.next_offset;
+      more.hidden = offset === null;
+    } catch {
+      if (abort.signal.aborted) return;
+      content.textContent = zh ? '当版无法核对或无法预览，请返回概览查看。' : 'This version could not be verified or previewed. Check the overview.';
+      more.hidden = true;
+    }
+    more.disabled = false;
+  };
+  more.onclick = load;
+  modal.showModal();
+  load();
+}
+
 const controls = activityControls({
+  preview,
   showDocument: (file, anchor) => showPane('docs', file, anchor),
   showBoard: () => showPane('board'),
   showContext: mode => showPane(mode),
@@ -397,6 +441,13 @@ function render() {
   el('crumb').classList.toggle('is-link', !isProjectView && Boolean(selectedProject));
   el('title').textContent = isProjectView ? (activeProjectObj?.name ?? labels.workspace) : (item?.task ?? selectedProject ?? labels.workspace);
   renderTaskStateBtn(projects, item, labels);
+  const published = el('published');
+  const current = item?.snapshot?.current;
+  if (published.open && (published.dataset.scope !== item?.scope || (published.dataset.version === 'source'
+      ? item.snapshot?.statement?.stale || !item.snapshot?.statement?.evidence?.some(e=>e.sha256===published.dataset.sha256)
+      : current?.status !== 'current' || current.version !== published.dataset.version))) published.close();
+  const build = state.build;
+  el('running-build').textContent = build ? 'v'+build.version+' · '+(build.commit || (language === 'zh' ? '提交号未知' : 'Unknown commit')) : '';
   renderDelivery(isProjectView ? null : item, language);
   renderLearningBadge(state.learning, language);
   renderNav(projects, item, labels);

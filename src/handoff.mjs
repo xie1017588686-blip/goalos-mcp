@@ -1,3 +1,4 @@
+import { taskSnapshot } from './navigation.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -56,7 +57,12 @@ export function readHandoff(ctx, { scope, keyword, document } = {}, { includeCon
       item.controller = ctx.db.prepare('SELECT controller_id, engine, claimed_at FROM controllers WHERE scope=?').get(item.scope) ?? null;
       const selected = item.workers.find(worker => worker.worker_id === item.controller?.controller_id);
       if (selected) item.controller.seat = selected.name;
-      item.learnings = selectInjectedLearnings(ctx, { scope: item.scope, role: 'all', limit: 12 });
+      let brief = '';
+      if (item.brief_file && ctx.config.autoLearn.maxInject > 0) {
+        try {
+          brief = fileText(securePath(workspaceRoots(ctx.config), item.files[item.brief_file]), 8192, 'head');
+        } catch { /* An unreadable brief must not prevent takeover. */ }
+      }
       item.learning_state = getLearningStatus(ctx, item.scope);
       item.lifecycle = getTaskLifecycle(ctx, item.scope);
       if (ctx.localLeases?.has(item.scope)) {
@@ -66,16 +72,25 @@ export function readHandoff(ctx, { scope, keyword, document } = {}, { includeCon
           ? (live.host_kind === 'pending_codex_shell' ? 'requires_chat_shell' : 'bound') : 'superseded';
       }
       item.controller_brief = controllerBrief(ctx.config);
-      const { sources, rules } = resolveControllerContext(ctx.config, {
+      const { sources, rules, catalog, catalog_size } = resolveControllerContext(ctx.config, {
         includeConfigured,
         projectName: item.project,
         projectId: item.project_id,
         projectDir: item.project_dir,
       });
       item.skills_loaded = sources;
+      item.skill_catalog = catalog ?? [];
+      item.skill_count = catalog_size ?? item.skill_catalog.length;
       item.controller_rules = rules;
       const leads = controllerClaims(ctx, item).flatMap(({ id, engine, name }) => [id, engine, name]);
       item.continuity = taskContinuity(item, leads);
+      item.snapshot = taskSnapshot(ctx,item);
+      const { statement, goal, criteria } = item.snapshot;
+      const active = statement && !statement.stale ? [statement.goal,statement.remaining] : [];
+      const topic = [goal?.text,criteria?.text,...active,item.task,brief].filter(Boolean).join('\n');
+      item.learnings = selectInjectedLearnings(ctx, {
+        scope: item.scope, role: 'all', text:topic, limit: 12,
+      });
     }
     if (keyword || item.scope || item.project || item.matches?.length) return item;
   }
@@ -242,7 +257,7 @@ export function parkHandoff(ctx, { scope, reason, controller_id = 'controller' }
   }
   if (diskScope(scope)) {
     const label = ctx.config.lang === 'en' ? 'Handoff' : '交班';
-    const receipt = postMessage(ctx, { scope, sender: controller_id, text: label + ' · ' + cleanReason });
+    const receipt = postMessage(ctx, { scope, sender: controller_id, kind: 'handoff', text: label + ' · ' + cleanReason });
     triggerAutoLearning(ctx, { scope, trigger_source: 'park', context_note: cleanReason });
     return { status: 'parked', ...receipt };
   }
