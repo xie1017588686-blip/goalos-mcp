@@ -432,3 +432,100 @@ test('a chat can complete only its fresh shell pairing and saves corrections bef
   assert.equal(runs[0].status, 'no_new_lesson');
   assert.match(runs[0].context_note, /Use normal playback/);
 });
+
+function order(t, files=['a.md']) {
+  const f=reviewFixture(t);
+  const {ctx,scope,dir,board}=f;
+  writeFileSync(path.join(dir,'brief.md'), files.map(file=>'交付项｜writer｜'+file+'｜核验｜'+file).join('\n')+'\n');
+  const read=()=>{
+    const item=readHandoff(ctx,{scope});
+    item.board=readFileSync(board,'utf8');
+    item.activity=readActivity(ctx,item);
+    item.collaboration=readCollaboration(ctx,item);
+    const a=panelSnapshot(item,'overview').activity;
+    return [a.members.find(m=>m.name==='writer').state,...a.outputs.map(o=>o.state)];
+  };
+  const write=(file,text='sample')=>writeFileSync(path.join(dir,file),text);
+  const newRun=(id,status='completed')=>{
+    ctx.db.prepare('INSERT INTO workers(worker_id,scope,name,engine,cwd,status,log_path,started_at) VALUES (?,?,?,?,?,?,?,?)')
+     .run(id,scope,'writer','test',dir,status,'',new Date().toISOString());
+    postMessage(ctx,{scope,kind:'dispatch',sender:'controller',sender_role:'controller',worker_id:id,
+        text:'Dispatched writer ('+id+') via test. 《a.md》'});
+  };
+  return {...f,read,write,newRun};
+}
+test('two deliverables stay independent, even if one was already accepted', t=>{
+  const {write,submit,review,read}=order(t,['a.md','b.md']);
+  write('a.md');
+  const a=submit('a.md');
+  assert.deepEqual(read(),['partial_delivery','submitted','pending']);
+  review(a,'accepted');
+  assert.deepEqual(read(),['partial_delivery','accepted','pending']);
+  write('b.md');
+  const b=submit('b.md');
+  assert.deepEqual(read(),['submitted','accepted','submitted']);
+  review(b,'returned');
+  assert.deepEqual(read(),['returned','accepted','returned']);
+  write('b.md','fixed');
+  const next=submit('b.md');
+  review(next,'accepted');
+  assert.deepEqual(read(),['accepted','accepted','accepted']);
+  write('a.md','changed');
+  assert.deepEqual(read(),['recheck','recheck','accepted']);
+});
+test('the accepted version can go missing, be restored and be reopened',t=>{
+  const {dir,write,submit,review,read}=order(t);
+  write('a.md');
+  const id=submit('a.md');
+  review(id,'accepted');
+  unlinkSync(path.join(dir,'a.md'));
+  assert.deepEqual(read(),['missing','missing']);
+  write('a.md');
+  assert.deepEqual(read(),['accepted','accepted']);
+  review(id,undefined,'主控验收｜重开｜《a.md》');
+  assert.deepEqual(read(),['reopened','reopened']);
+});
+test('a previous approval cannot satisfy a newer explicit order for the same path',t=>{
+  const {write,newRun,submit,review,read}=order(t);
+  write('a.md');review(submit('a.md'),'accepted');
+  newRun('wrk_later');
+  assert.deepEqual(read(),['no_receipt','no_receipt']);
+});
+test('an old approval arriving late cannot promote a new draft',async t=>{
+  const {write,submit,review,read}=order(t);
+  write('a.md','first');const old=submit('a.md');
+  write('a.md','second');submit('a.md');
+  await delay(3);
+  write('a.md','first');review(old,'accepted','主控验收｜通过｜《a.md》');
+  write('a.md','second');
+  assert.deepEqual(read(),['submitted','submitted']);
+});
+test('a new failed process remains visible',t=>{
+  const {write,submit,review,read,newRun}=order(t);
+  write('a.md');review(submit('a.md'),'accepted');
+  newRun('wrk_failed','failed');
+  assert.deepEqual(read(),['failed','failed']);
+});
+test('a late approval and identical bytes cannot close a newer order for a file of the same name', async t=>{
+  const {ctx,scope,board,write,newRun,submit,review,read}=order(t);
+  write('a.md');
+  const old=submit('a.md');
+  newRun('wrk_later');
+  await delay(4);
+  review(old,'accepted','主控验收｜通过｜《a.md》');
+  assert.deepEqual(read(),['no_receipt','no_receipt']);
+  const proof=bindWorkerReturn(ctx,{scope,workerId:'wrk_later',sourceBoard:board,notifyOrigin:false});
+  const fresh=postWorkerMessage(ctx,proof,{scope,kind:'submission',text:'原文保持不变，已重新核对。',artifact_path:'a.md'}).submission_id;
+  assert.notEqual(fresh,old);
+  assert.deepEqual(read(),['submitted','submitted']);
+  review(fresh,'accepted');
+  assert.deepEqual(read(),['accepted','accepted']);
+});
+test('legacy unlinked file approval cannot accidentally accept an official version',async t=>{
+  const {write,submit,ctx,scope,read}=order(t);
+  write('a.md');
+  submit('a.md');
+  await delay(4);
+  postMessage(ctx,{scope,kind:'note',sender:'controller',sender_role:'controller',text:'主控验收｜通过｜《a.md》'});
+  assert.deepEqual(read(),['submitted','submitted']);
+});

@@ -158,9 +158,9 @@ function activePlan(briefPlans, processPlans) {
     previous?.time && plan.time && Date.parse(previous.time) > Date.parse(plan.time) ? previous : plan, null) ?? brief;
 }
 
-function structuredEvidence(receipts, file, seat, since) {
+function structuredEvidence(receipts, file, seat, since, inOrder) {
   const current = receipts.find(receipt => receipt.original?.artifact_relative_path === file &&
-    (!seat || seat === receipt.worker_name) && since(receipt.original.created_at));
+    (!seat || seat === receipt.worker_name) && inOrder(receipt.worker_id) && since(receipt.original.created_at));
   if (!current) return null;
   const review = current.reviews?.findLast(post => post.review_outcome || verdictPattern.test(post.post_text ?? ''));
   const post = review ?? current.original;
@@ -168,7 +168,7 @@ function structuredEvidence(receipts, file, seat, since) {
   return {
     kind: review?.review_outcome ?? (verdict ? verdictState(verdict[1]) : current.received_at ? 'received' : 'submitted'),
     time: review?.created_at ?? current.original.created_at,
-    original: current.original,
+    original: current.original, workerId: current.worker_id,
     line: post.post_text?.split(/\r?\n/u)[0],
     seat: current.worker_name,
   };
@@ -184,12 +184,24 @@ function projectDeliveries(item, plan, activity, available, board) {
     receipt.scope === item.scope && receipt.delivery_state !== 'board_write_unknown')
     .sort((a, b) => Date.parse(b.original?.created_at) - Date.parse(a.original?.created_at) ||
       (b.original?.seq ?? 0) - (a.original?.seq ?? 0));
+  const verified = new Map();
+  // Handoff workers are newest first. A follow-up can submit a revised file
+  // without naming it in the dispatch text. Older runs cannot cover a new order.
+  const runOrder = new Map(item.workers.map((job, index) => [job.worker_id, index]));
   function delivery(file, linked, planned) {
-    const structured = structuredEvidence(receipts, file, linked?.seat, since);
-    if (!structured && (!linked || !planned)) return null;
     const history = (linked?.history ?? []).filter(entry => entry.explicit !== false && since(entry.time));
-    const legacy = history.findLast(entry => ['submitted', 'accepted', 'returned', 'reopened'].includes(entry.kind));
-    const review = structured && !(legacy && Date.parse(legacy.time) > Date.parse(structured.time)) ? structured : legacy;
+    const start = history.findLastIndex(entry => entry.kind === 'dispatch' && entry.runId);
+    const runId = history[start]?.runId;
+    const structured = structuredEvidence(receipts, file, linked?.seat, since, id =>
+      !runId || id === runId || runOrder.get(id) < runOrder.get(runId));
+    if (!structured && (!linked || !planned)) return null;
+    const legacy = history.slice(start + 1)
+      .findLast(entry => ['submitted', 'accepted', 'returned', 'reopened'].includes(entry.kind));
+    // Only a linked review can approve an identified submission. A newer
+    // versionless return or conflicting submission can still flag a recheck.
+    const review = structured ?? legacy;
+    const conflict = structured?.kind === 'accepted' && legacy && legacy.kind !== 'accepted'
+      && Date.parse(legacy.time) > Date.parse(structured.time);
     const evidence = review ?? history.findLast(entry => ['dispatch', 'running', 'blocked'].includes(entry.kind));
     let deliveryState = 'pending', integrity;
     if (review) {
@@ -201,11 +213,12 @@ function projectDeliveries(item, plan, activity, available, board) {
         integrity = original?.submission_id || original?.artifact_sha256
           ? artifactStatus(item.directory, original) : 'untracked';
         if (integrity === 'missing') deliveryState = 'missing';
-        else if (integrity !== 'match' && integrity !== 'untracked') deliveryState = 'recheck';
+        else if (conflict || (integrity !== 'match' && integrity !== 'untracked')) deliveryState = 'recheck';
       }
     } else if (evidence) {
       deliveryState = linked.runId ? linked.state : ({running:'ack', blocked:'blocked'})[evidence.kind] ?? 'pending';
     }
+    if (structured) verified.set(file, structured);
     const anchor = evidence?.line?.slice(0, 180);
     return { output: file, seat: structured?.seat ?? linked?.seat, deliveryState, ...(integrity && { integrity }),
       state: deliveryState, evidence: board && anchor ? { source: board, anchor } : null };
@@ -241,10 +254,28 @@ function projectDeliveries(item, plan, activity, available, board) {
         output.integrity = 'untracked';
       }
     }
+    if (verified.has(output.file)) output.last = verified.get(output.file).line ?? '';
     if (output.state === 'recheck' || output.state === 'missing') {
       const member = activity.members.find(m => m.name === output.seat);
       if (member?.state === 'accepted') member.state = output.state;
     }
+  }
+  // Use the same resolved versions for delivery and member views. Keep process
+  // health independent. A later message to a seat need not replace an order.
+  for (const member of activity.members) {
+    if (member.controller || ['retired', 'blocked', 'failed', 'unconfirmed', 'stopped'].includes(member.state)) continue;
+    const job = item.workers.find(w => w.name === member.name);
+    if (job && job.status !== 'completed') continue;
+    const assigned = outputs.filter(o => o.seat === member.name);
+    if (!assigned.some(o => verified.has(o.file))) continue;
+    const attention = ['missing','recheck','returned','reopened','blocked','failed','stopped','unconfirmed']
+      .map(state => assigned.find(o => o.state === state)).find(Boolean);
+    const state = attention?.state ?? (assigned.every(o => o.state === 'accepted') ? 'accepted'
+      : assigned.some(o => !['accepted','received','submitted'].includes(o.state)) ? 'partial_delivery'
+      : assigned.some(o => o.state === 'submitted') ? 'submitted' : 'received');
+    const evidence = attention ?? assigned.find(o => o.state === state) ?? assigned.find(o => verified.has(o.file));
+    member.state = state;
+    member.last = evidence?.last ?? '';
   }
 }
 
@@ -265,7 +296,7 @@ export function taskActivity(item, brief='', routes=[], available) {
   }
   let goal='', signed='', time='', owner=false, takeover=null;
   const bound=new Map();
-  const log=(o,kind,who,line,explicit=true)=>{(o.history??=[]).push({kind,who,time,line,explicit});};
+  const log=(o,kind,who,line,explicit=true,runId)=>{(o.history??=[]).push({kind,who,time,line,explicit,runId});};
   function add(file, title, seat, check) {
     if(!file || !seat || !title)return;
     if(!outputs.has(file))outputs.set(file,{file,title,seat,check,state:'pending',last:''});
@@ -296,12 +327,15 @@ export function taskActivity(item, brief='', routes=[], available) {
   }
   const lines = (item.board ?? '').split(/\r?\n/);
   const posts = diskBoardPosts(lines);
-  let reviewEnd = 0;
+  let linkedEnd = 0;
   for (const [index, line] of lines.entries()) {
-    // A linked review belongs solely to its submission. Re-parsing its visible Markdown
-    // as a second, path-only verdict can accidentally accept a later same-name draft.
+    // Structured submissions and reviews are resolved by ID later. Their
+    // free-form prose can quote obsolete receipts or another version's verdict.
     const post = posts.get(index);
-    if (post?.kind === 'review' && post.submission_id) reviewEnd = index + post.post_text.split('\n').length;
+    if (post?.submission_id && ['review','submission'].includes(post.kind)) {
+      linkedEnd = index + post.post_text.split('\n').length;
+    }
+    if (index < linkedEnd) continue;
     const head=line.match(/^(\d{4}-\d\d-\d\dT\S+) · (.+)$/);
     if(head){time=head[1];signed=head[2];owner=/^(?:owner|用户)$/i.test(signed);continue;}
     if(signed && /^接任结果[｜|]|^takeover[｜|]/i.test(line))takeover={who:signed,time,line};
@@ -310,7 +344,14 @@ export function taskActivity(item, brief='', routes=[], available) {
       if(run){
         const seat=run[1]||run[2],file=fileIn(line);
         bound.set(run[3],{seat,file});
-        if(file){add(file,file,seat,'review');if(outputs.get(file).seat===seat)log(outputs.get(file),'dispatch',seat,line);}
+        if (file) {
+          add(file,file,seat,'review');
+          const output = outputs.get(file);
+          if (output.seat === seat) {
+            output.state = 'pending';
+            log(output,'dispatch',seat,line,true,run[3]);
+          }
+        }
       }
     }
     const ended=line.match(/\((wrk_\w+)\).*?(?:退出码|exit code)/i);
@@ -355,7 +396,7 @@ export function taskActivity(item, brief='', routes=[], available) {
       }
       continue;
     }
-    const verdict=index < reviewEnd ? null : line.match(verdictPattern);
+    const verdict=line.match(verdictPattern);
     const reviewer=!signed || /主控|独审|controller|coordinator|verifier|reviewer/i.test(signed) || signed===controller;
     if(verdict?.[2] && reviewer && !owner){
       const file=fileIn(verdict[2])??cleanFile(parts(verdict[2])[0]);
@@ -438,7 +479,7 @@ export function readActivity(ctx,item) {
   activity.runs=workers.map(job=>({
     id:job.worker_id, seat:job.name, state:job.status, startedAt:job.started_at, endedAt:job.ended_at,
   }));
-  projectDeliveries(item,plan,activity,available,board);
+  projectDeliveries({...item,workers},plan,activity,available,board);
   activity.plan=plan?{source:plan.source,section:plan.section,anchor:plan.anchor}:null;
   activity.historicalPlans=[...briefPlans,...processPlans].filter(previous=>previous!==plan && previous.steps.length)
     .map(({source,section,anchor})=>({source,section,anchor}));

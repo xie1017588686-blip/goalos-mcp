@@ -2,7 +2,8 @@ import {overviewView} from './overview.js';
 const $ = id => document.getElementById(id);
 const node = (tag,text,cls='') => Object.assign(document.createElement(tag),{textContent:text,className:cls});
 const labels = {
-  recheck:['原件待复验','Recheck file'],
+  received:['已收件 · 待验收','Received · awaiting review'], reopened:['已重开','Reopened'],
+  partial_delivery:['部分已交稿','Partially submitted'], recheck:['原件待复验','Recheck file'],
   pending:['待接单','Pending'],recorded:['有派单记录','On record'],controller:['接任主控','Controller'],
   queued:['排队中','Queued'],running:['执行中','Working'],ack:['已签收','Acknowledged'],submitted:['已交稿 · 待核验','Submitted · awaiting review'],
   accepted:['已完成','Accepted'],returned:['需返修','Returned'],missing:['缺少原件','Missing file'],blocked:['有阻塞回执','Blocked'],
@@ -118,7 +119,7 @@ export function activityControls({showDocument,showMessage,showBoard,showContext
       if(readOnly||options.length===1)$('send-feedback').textContent=readOnly?t('只读预览','Read-only'):t('本单没有可投递的岗位。','No eligible seat for this task.');
       else if(!prev)$('send-feedback').textContent='';
       const running=a.members.filter(m=>m.state==='running');
-      const blocked=a.members.filter(m=>['blocked','failed','missing','returned','no_receipt','unconfirmed','stopped'].includes(m.state));
+      const blocked=a.members.filter(m=>['blocked','failed','missing','returned','no_receipt','unconfirmed','stopped','recheck','reopened'].includes(m.state));
       $('running-count').className=running.length?'is-running':'';
       $('running-count').textContent=t('进行中 ','Running ')+running.length;
       const accepted=a.outputs.filter(o=>o.state==='accepted').length;
