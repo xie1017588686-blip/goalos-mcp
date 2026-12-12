@@ -214,9 +214,12 @@ function optionalSkills(config, role, { projectDir, includeConfigured = true }) 
   }
   const found = new Map();
   for (const { root, base, tier } of roots) {
-    for (const audience of [role, 'all']) {
+    // Share only the built-in research guide. Controller packages stay private.
+    const shared = tier === 'builtin' && role === 'research';
+    for (const audience of shared ? [role, 'all', 'controller'] : [role, 'all']) {
       const dir = path.join(base, audience);
       for (const slug of directories(root, dir)) {
+        if (shared && audience === 'controller' && slug !== 'research-options') continue;
         try {
           const file = packagePath(root, path.join(dir, slug, 'SKILL.md'));
           const id = 'sk_' + revision(file);
@@ -351,7 +354,7 @@ export function workerRole(ctx, scope, workerId) {
 
 // Identity comes only from the transport's verified worker proof. A caller
 // cannot select a different role, directory or expansion path in tool arguments.
-export function readSkill(ctx, { scope, skill_id, reference_id, query = '', offset = 0 }, { controller = false, workerId } = {}) {
+function skillAccess(ctx, scope, {controller, workerId}) {
   const { config, db } = ctx;
   const worker = workerId !== undefined;
   const run = worker && hasRuns(db) && db.prepare(`SELECT r.role, r.skills FROM worker_skill_runs r
@@ -360,9 +363,22 @@ export function readSkill(ctx, { scope, skill_id, reference_id, query = '', offs
   const role = worker ? run.role : 'controller';
   const target = resolveScopeTarget(config, scope, { requireAuthorized: worker });
   const options = { ...target, includeConfigured: worker || controller };
+  const allowed = worker && new Map(JSON.parse(run.skills).map(skill => [skill.id, skill]));
+  return {role, options, allowed};
+}
+
+// Catalog lookup needs only package headers. Never re-read required rule bodies here.
+export function optionalSkillCatalog(ctx, scope, identity) {
+  const {role, options, allowed} = skillAccess(ctx, scope, identity);
+  return optionalSkills(ctx.config,role,options).filter(item=>!allowed || allowed.has(item.id)).map(summary);
+}
+
+export function readSkill(ctx, { scope, skill_id, reference_id, query = '', offset = 0 }, { controller = false, workerId } = {}) {
+  const {config,db} = ctx;
+  const {role, options, allowed} = skillAccess(ctx, scope, {controller, workerId});
+  const worker = workerId !== undefined;
   const required = discoverSkills(config, role, options, options.includeConfigured);
   const items = [...required, ...optionalSkills(config, role, options)];
-  const allowed = worker && new Map(JSON.parse(run.skills).map(skill => [skill.id, skill]));
   const visible = allowed ? items.filter(item => allowed.has(item.id)) : items;
   if (skill_id === undefined && reference_id === undefined) {
     if (worker) {

@@ -669,3 +669,20 @@ details[open]>.sw-summary::after{transform:rotate(90deg);}
   .sw-input .sw-summary {align-items:baseline; flex-wrap:wrap;}
 }
 #sidebar footer {display:block;}
+
+#task-tabs { min-width:0; overflow-x:auto; scrollbar-width:thin; }
+#resource-view { flex:1; min-height:0; overflow:auto; padding:6px 6px 28px; overflow-wrap:anywhere; font-size:14px; }
+#resource-view form { display:flex; gap:8px; margin:14px 0; }
+#resource-view input { min-width:0; flex:1; }
+#resource-view button { flex:none; }
+#resource-view details { padding:14px 0; border-top:1px solid var(--grid-line); }
+#resource-view summary { cursor:pointer; }
+#resource-view strong { margin-left:10px; }
+#resource-view span, #resource-view summary small:last-child { display:block; margin-top:6px; }
+#resource-view small { color:var(--muted-ink); }
+#resource-view details div { margin-top:12px; padding:12px; background:#f2f5f1; border-radius:10px; }
+#resource-view p { margin:5px 0; line-height:1.55; }
+@media(max-width:560px) {
+  #task-tabs button svg, #task-live { display:none; }
+  #task-tabs button { flex-shrink:0; }
+}

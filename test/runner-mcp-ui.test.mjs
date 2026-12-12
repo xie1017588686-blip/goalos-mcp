@@ -16,8 +16,8 @@ import { createUiServer } from '../src/ui.mjs';
 import { createFixture, lesson, scope } from './fixtures.mjs';
 
 const cliPath = fileURLToPath(new URL('../bin/goalos-mcp.mjs', import.meta.url));
-const readTools = ['workspace_map','source_read','skill_read','delivery_read','decision_history', 'handoff', 'workbench_url', 'board_read', 'return_receipts', 'board_wait', 'worker_status', 'learning_query', 'cleanup_scan'];
-const writeTools = ['feedback_record', 'learning_snapshot', 'record_decision','delivery_update', 'claim_controller', 'park', 'board_post', 'return_action', 'record_progress', 'dispatch_worker', 'learning_record', 'learning_trigger', 'learning_review', 'workspace_init', 'task_state', 'cleanup_stage'];
+const readTools = ['resource_read','workspace_map','source_read','skill_read','delivery_read','decision_history', 'handoff', 'workbench_url', 'board_read', 'return_receipts', 'board_wait', 'worker_status', 'learning_query', 'cleanup_scan'];
+const writeTools = ['resource_update','feedback_record', 'learning_snapshot', 'record_decision','delivery_update', 'claim_controller', 'park', 'board_post', 'return_action', 'record_progress', 'dispatch_worker', 'learning_record', 'learning_trigger', 'learning_review', 'workspace_init', 'task_state', 'cleanup_stage'];
 
 function nodeEngine(script, ...args) {
   return { command: process.execPath, argsPrefix: [script, ...args] };

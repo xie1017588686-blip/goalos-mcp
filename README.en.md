@@ -10,6 +10,10 @@ For a fresh first attempt, use the separate [delivery trial](docs/trial.md). Onl
 
 **1.0 draft**　Use `workspace_map` for discovery, `handoff` for current work and outstanding evidence, `source_read` for originals and `skill_read` for optional methods. `record_decision` keeps versioned assessments separate from validated deliveries. Use `delivery_update` to switch a reviewed set together. [Operations and evaluation guide (Chinese)](docs/integrated-handoff.md).
 
+Use the Resources tab or `resource_read` to find known resources by name, category or operation. Open an `id` for usage, cost, access notes and task reports. The list is open-ended. Configuration, observed events (input sent or skill opened) and self-reported outcomes are distinct.
+
+The current disk task controller can `register` an operation with `resource_update`. Entries default to task visibility. Only metadata is shared with `visibility=project`. The originating task controller can `retire` an entry. Controllers and active signed workers can `report` short evidence. Workers see reports for their own run only. Set `GOALOS_RESOURCE_ENV` to distinguish environments or rely on the short hash of the MCP hostname. Keep credentials out of the local SQLite records. No operations, network requests, grants or payments are triggered by registration.
+
 Use a separate copy of the runtime. The automatic backup before schema migration covers SQLite only. Keep the original runtime for rollback. Never share a writable database between versions. [Migration notes](docs/lesson-replay.md).
 
 During discovery the controller checks original sources, compares viable alternatives and runs authorized prototypes. It surfaces decisions that change the outcome. Once scope and acceptance criteria are agreed, it works and reviews within that authority. A promising alternative can stay in the existing progress notes with a reason to revisit it. Worker access to skills and lessons is scoped to the assignment.

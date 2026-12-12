@@ -1,5 +1,7 @@
+import { loadAssets } from './assets.mjs';
+import { resourceRead } from '../resources.mjs';
 import { randomBytes } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, watch } from 'node:fs';
+import { lstatSync, readdirSync, watch } from 'node:fs';
 import { primeSeat } from '../seat-routes.mjs';
 import http from 'node:http';
 import path from 'node:path';
@@ -24,24 +26,6 @@ import {
 } from './fs-api.mjs';
 
 const HOST = '127.0.0.1';
-const STATIC = {
-  '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'],
-  '/app.js': ['app.js', 'text/javascript'],
-  '/workspace.js': ['workspace.js', 'text/javascript'],
-  '/workspace.css': ['workspace.css', 'text/css'], '/portraits.webp': ['portraits.webp', 'image/webp'],
-  '/portraits-team.webp': ['portraits-team.webp', 'image/webp'],
-  '/board-events.mjs': ['board-events.mjs', 'text/javascript'],
-  '/overview.js':['overview.js','text/javascript'],
-  '/navigation-view.js':['navigation-view.js','text/javascript'],
-  '/activity.js': ['activity.js','text/javascript'],
-  '/collaboration-view.js': ['collaboration-view.js', 'text/javascript'],
-  '/relationship-graph.js': ['relationship-graph.js', 'text/javascript'],
-  '/collaboration.css': ['collaboration.css', 'text/css'],
-  '/dialogue-view.js': ['dialogue-view.js', 'text/javascript'],
-  '/learning-view.js': ['learning-view.js', 'text/javascript'],
-  '/project-view.js': ['project-view.js', 'text/javascript'],
-  '/task-overview.css': ['task-overview.css', 'text/css'],
-};
 const FILE_MUTATIONS = {
   '/api/fs/write': writeDocument,
   '/api/fs/toggle-checkbox': toggleCheckbox,
@@ -167,13 +151,7 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
   const collect = () => collectSnapshot(ctx, { readOnly, fileRevisions });
   const snapshots = snapshotStream(collect);
   const csrfToken = randomBytes(32).toString('hex');
-  const assets = Object.fromEntries(Object.entries(STATIC).map(([route, [file, type]]) => {
-    const asset = route === '/' && ctx.config.workspaceView ? 'workspace.html' : file;
-    let source = readFileSync(new URL(asset, import.meta.url), type.startsWith('image/') ? undefined : 'utf8');
-    if (route === '/' && ctx.config.lang === 'en') source = source.replace('lang="zh-CN"', 'lang="en"');
-    return [route, { type, source: route === '/' ? source.replace('</head>',
-      `  <meta name="goalos-token" content="${csrfToken}">\n</head>`) : source }];
-  }));
+  const assets = loadAssets(ctx.config, csrfToken);
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -243,6 +221,10 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
           scope:searchParams.get('scope'), document:searchParams.get('path'),
           sha256:searchParams.get('sha256'), offset:Number(searchParams.get('offset')),
         }));
+      }
+      if (ctx.config.workspaceView && pathname === '/api/workspace/resources') {
+        return json(res,resourceRead(ctx,{scope:searchParams.get('scope'),id:searchParams.get('id') ?? undefined,
+          query:searchParams.get('query') ?? '',offset:Number(searchParams.get('offset'))}));
       }
       if (ctx.config.workspaceView && pathname === '/api/workspace/published') {
         return json(res,readPublished(ctx, {

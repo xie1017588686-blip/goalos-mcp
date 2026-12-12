@@ -1,0 +1,31 @@
+import { readFileSync } from 'node:fs';
+
+const STATIC = {
+  '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'],
+  '/app.js': ['app.js', 'text/javascript'],
+  '/workspace.js': ['workspace.js', 'text/javascript'],
+  '/workspace.css': ['workspace.css', 'text/css'], '/portraits.webp': ['portraits.webp', 'image/webp'],
+  '/portraits-team.webp': ['portraits-team.webp', 'image/webp'],
+  '/board-events.mjs': ['board-events.mjs', 'text/javascript'],
+  '/overview.js':['overview.js','text/javascript'],
+  '/navigation-view.js':['navigation-view.js','text/javascript'],
+  '/activity.js': ['activity.js','text/javascript'],
+  '/collaboration-view.js': ['collaboration-view.js', 'text/javascript'],
+  '/relationship-graph.js': ['relationship-graph.js', 'text/javascript'],
+  '/collaboration.css': ['collaboration.css', 'text/css'],
+  '/dialogue-view.js': ['dialogue-view.js', 'text/javascript'],
+  '/resource-view.js': ['resource-view.js','text/javascript'],
+  '/learning-view.js': ['learning-view.js', 'text/javascript'],
+  '/project-view.js': ['project-view.js', 'text/javascript'],
+  '/task-overview.css': ['task-overview.css', 'text/css'],
+};
+
+export function loadAssets(config, csrfToken) {
+  return Object.fromEntries(Object.entries(STATIC).map(([route, [file, type]]) => {
+    const asset = route === '/' && config.workspaceView ? 'workspace.html' : file;
+    let source = readFileSync(new URL(asset, import.meta.url), type.startsWith('image/') ? undefined : 'utf8');
+    if (route === '/' && config.lang === 'en') source = source.replace('lang="zh-CN"', 'lang="en"');
+    return [route, { type, source: route === '/' ? source.replace('</head>',
+      `  <meta name="goalos-token" content="${csrfToken}">\n</head>`) : source }];
+  }));
+}

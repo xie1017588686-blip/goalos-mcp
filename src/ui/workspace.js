@@ -1,3 +1,4 @@
+import { resourceView } from './resource-view.js';
 import { collaborationView } from './collaboration-view.js';
 import { activityControls } from './activity.js';
 import { dialogueView } from './dialogue-view.js';
@@ -8,12 +9,12 @@ const el = id => document.getElementById(id);
 const make = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
 const words = {
   zh: { filterBoard:'搜索与筛选', projects: '活跃工单', workspace: '工作区', graph: '关系图', docs: '原件', board: '聊天板', timeline: '过程动态',
-    overview: '概览', members: '成员', learning: '经验', project: '项目总览', back: '返回', live: '实时', reconnecting: '正在重连', openBoard: '打开留言板原件',
+    overview: '概览', members: '成员', learning: '经验', resources:'资源', project: '项目总览', back: '返回', live: '实时', reconnecting: '正在重连', openBoard: '打开留言板原件',
     searchNav: '搜索项目或历史工单…', historyToggle: n => `以往工单 (${n})`, otherProjects: n => `其他项目 (${n})`,
     closeTask: '结单收起', reactivateTask: '重新激活', waitingTag: name => `等 ${name}`,
     noTask: '这个项目还没有任务记录。', noFiles: '本任务还没有 Markdown 原件。', noSearchHit: '没有匹配的项目或工单。' },
   en: { filterBoard:'Search and filters', projects: 'Work orders', workspace: 'Workspace', graph: 'Graph', docs: 'Originals', board: 'Chat board', timeline: 'Timeline',
-    overview: 'Overview', members: 'Members', learning: 'Learnings', project: 'Project overview', back: 'Back', live: 'Live', reconnecting: 'Reconnecting', openBoard: 'Open original board',
+    overview: 'Overview', members: 'Members', learning: 'Learnings', resources:'Resources', project: 'Project overview', back: 'Back', live: 'Live', reconnecting: 'Reconnecting', openBoard: 'Open original board',
     searchNav: 'Search projects & history…', historyToggle: n => `History (${n})`, otherProjects: n => `Other projects (${n})`,
     closeTask: 'Close to history', reactivateTask: 'Reactivate', waitingTag: name => `Wait ${name}`,
     noTask: 'This project has no task records.', noFiles: 'No Markdown documents for this task.', noSearchHit: 'No matching projects or tasks.' },
@@ -29,10 +30,11 @@ let primaryView = 'overview';
 let connected = false;
 let navigationKey = '';
 let subscriptionView;
-const payloadView = () => ['overview','graph'].includes(contextMode) ? contextMode : 'detail';
+const payloadView = () => contextMode === 'resources' ? 'overview' : ['overview','graph'].includes(contextMode) ? contextMode : 'detail';
 let documentAnchor = '';
 let renderedFile, renderedText;
 let learningKey = '';
+const resources = resourceView(el('resource-view'));
 
 const currentItem = () => state?.item && state.item.project === selectedProject && state.item.scope === selectedScope ? state.item : null;
 const boardName = item => item?.board_file && Object.hasOwn(item.files ?? {}, item.board_file)
@@ -165,7 +167,7 @@ function open(scope, doc, anchor) {
 }
 
 function showPane(next, doc, anchor) {
-  if (['overview','board','members','graph','learning'].includes(next)) primaryView = next;
+  if (['overview','board','members','graph','learning','resources'].includes(next)) primaryView = next;
   contextMode = next;
   documentAnchor = anchor ?? '';
   const item = currentItem();
@@ -463,6 +465,8 @@ function render() {
   el('assignment-view').hidden = contextMode !== 'overview';
   el('doc-view').hidden = contextMode !== 'docs';
   el('collaboration-view').hidden = !['timeline', 'graph', 'members'].includes(contextMode);
+  el('resource-view').hidden = contextMode !== 'resources';
+  resources.show(contextMode === 'resources' ? item?.scope : null, language);
   el('learning-view').hidden = contextMode !== 'learning';
   el('project-view').hidden = !isProjectView;
   el('composer').hidden = !item || isProjectView;
@@ -523,7 +527,7 @@ document.addEventListener('keydown', event => {
   if (contextMode !== primaryView) showPane(primaryView);
 });
 const initial = new URLSearchParams(location.search);
-const views = new Map([['overview', 'overview'], ['board', 'board'], ['graph', 'graph'], ['members', 'members'], ['learning', 'learning'], ['project', 'project'], ['docs', 'docs'], ['live', 'graph']]);
+const views = new Map([['overview', 'overview'], ['board', 'board'], ['graph', 'graph'], ['members', 'members'], ['learning', 'learning'], ['resources','resources'], ['project', 'project'], ['docs', 'docs'], ['live', 'graph']]);
 const requestedView = initial.get('view');
 if (views.has(requestedView)) {
   contextMode = views.get(requestedView);

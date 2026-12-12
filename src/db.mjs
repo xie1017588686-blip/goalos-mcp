@@ -71,6 +71,20 @@ CREATE TABLE IF NOT EXISTS watch_service (
   id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, pid INTEGER NOT NULL,
   state TEXT NOT NULL, tick INTEGER NOT NULL, error TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS resource_catalog (
+  id TEXT PRIMARY KEY, scope TEXT NOT NULL, project_id TEXT NOT NULL,
+  visibility TEXT NOT NULL, descriptor TEXT NOT NULL,
+  created_by TEXT NOT NULL, created_at TEXT NOT NULL, retired_at TEXT
+);
+CREATE INDEX IF NOT EXISTS resource_project ON resource_catalog(project_id, retired_at);
+CREATE TABLE IF NOT EXISTS resource_observations (
+  seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, resource_id TEXT NOT NULL,
+  environment TEXT NOT NULL, role TEXT NOT NULL, actor TEXT NOT NULL,
+  engine TEXT NOT NULL, run_id TEXT, outcome TEXT NOT NULL,
+  evidence TEXT NOT NULL, observed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS resource_history ON resource_observations(scope, resource_id, seq DESC);
+
 CREATE TABLE IF NOT EXISTS controllers (
   scope TEXT PRIMARY KEY,
   controller_id TEXT NOT NULL,
