@@ -1,5 +1,5 @@
 import { resourceRead, resourceUpdate, categories, outcomes } from './resources.mjs';
-import { feedbackRead, recordFeedback, decisionHistory, readSource, recordDecision, requireLead, taskFiles, workspaceMap } from './navigation.mjs';
+import { readExperiment, recordExperiment, feedbackRead, recordFeedback, decisionHistory, readSource, recordDecision, requireLead, taskFiles, workspaceMap } from './navigation.mjs';
 import { archiveVersion, listVersions, publishCurrent, readPublished, restoreVersion } from './deliverables.mjs';
 import { exportLessons, learningHistory } from './learning.mjs';
 import { readSkill } from './skills.mjs';
@@ -40,6 +40,15 @@ export const workerReport = tool('resource_update','Report one observed result f
   (ctx,args,worker)=>resourceUpdate(ctx,args,{worker}),false);
 
 export const leadTools = [
+  tool('experiment_read','Optional task experiments, newest first. Filter by attempt id. Check stale flags across all phases. Holdout is self-reported.',
+    {...lead,id:str,before:positive},['scope','controller_id'],readExperiment),
+  tool('experiment_record','Append one phase per attempt id. Plan before observing, first citation is test input. Result needs actual, verdict and why. Review needs decision, limits, counterexample and why. Retain only keeps a local candidate.',
+    {...lead,id:str,phase:{enum:['plan','result','review'],type:'string'},evidence:{...evidence,maxItems:4},
+      question:str,choice:str,why:str,expected:str,disprove:str,exposure:{type:'string',enum:['exploration','replay','holdout']},
+      alternatives:{type:'array',maxItems:4,items:{type:'object',properties:{option:str,reason:str,revisit:str},required:['option','reason','revisit'],additionalProperties:false}},
+      actual:str,verdict:{type:'string',enum:['supported','refuted','uncertain']},
+      decision:{type:'string',enum:['retain','retest','retire']},limits:str,counterexample:str},
+    ['scope','controller_id','id','phase','why','evidence'],recordExperiment,false),
   tool('resource_update','Register one operation with category, name, operation and method. Optional access and cost. Task only unless explicitly shared with the project. Report with id, outcome and evidence. Retire by id in original task. No secrets, no execution.',
     {...lead,...reportFields,action:{type:'string',enum:['register','report','retire']},
       category:{type:'string',enum:categories},visibility:{type:'string',enum:['task','project']},

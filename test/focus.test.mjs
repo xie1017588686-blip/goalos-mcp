@@ -175,3 +175,32 @@ test('notes-only review states its blind spot. A cited replacement is detected e
   assert.equal(next.needs_recheck,true);
   assert.equal(next.assessment.next_action,undefined);
 });
+
+test('experiments survive handoff, pin original evidence and reject reuse even under a new name',t=>{
+  const {ctx,scope,claim,cite,source}=task(t);
+  const call=(name,args)=>getToolCatalog(true).find(t=>t.name===name).run(ctx,{scope,controller_id:'lead',...args});
+  const put=args=>call('experiment_record',args);
+  assert.ok(!getToolCatalog(false).some(t=>t.name.startsWith('experiment_')));
+  assert.equal(claim('lead').experiments,undefined);
+  const plan={phase:'plan',id:'one',question:'Which layout?',choice:'B',why:'visible',expected:'find both',disprove:'miss one',
+    exposure:'holdout',evidence:cite(),alternatives:[{option:'A',reason:'too long',revisit:'on wide screens'}]};
+  assert.throws(()=>put({...plan,controller_id:'other'}));
+  assert.equal(put(plan).reused,false);
+  assert.throws(()=>put(plan));
+  const result={phase:'result',id:'one',actual:'both found',verdict:'supported',why:'receipt',evidence:cite('brief.md','Confirm')};
+  const review={phase:'review',id:'one',decision:'retain',limits:'screen',counterexample:'print',why:'tested',evidence:result.evidence};
+  assert.throws(()=>put(review));
+  put(result);
+  put(review);
+  writeFileSync(join(source,'copy.txt'),'Original facts');
+  assert.equal(put({...plan,id:'two',evidence:cite('materials/copy.txt')}).reused,true);
+  put({...result,id:'two'});
+  assert.throws(()=>put({...review,id:'two'}));
+  put({...review,id:'two',decision:'retest'});
+  put({...plan,id:'three'});
+  writeFileSync(join(source,'report.txt'),'new');
+  assert.ok(call('experiment_read',{id:'one'}).items.at(-1).stale);
+  assert.equal(claim('next').experiments.pending_results,1);
+  assert.throws(()=>call('experiment_read',{}));
+  assert.equal(call('experiment_read',{controller_id:'next'}).items.length,7);
+});

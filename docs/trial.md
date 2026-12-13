@@ -46,3 +46,7 @@ npm run --silent trial -- feedback --store records --id SUBMISSION_ID --receipt 
 - check 和 observe 对比目标和工作目录，包括空目录、相对路径、文件内容和可执行标记。当前工具只保留普通文件，不保留时间戳、属主或完整文件权限。使用另一份临时副本运行会产生缓存或修改原件的软件。试用本身不执行收件里的程序。
 - 仅传必要材料。保管目录保存明文，不应放入项目、发布包或共享位置。不要把私人配置、访问凭据、无关日志或评审答案放入导出。程序拒绝符号链接、多重硬链接和一部分不适合作为导出的路径，并不保证去除敏感信息。单个文件需能放入内存。使用隔离且没有并发写者的本地副本。
 - 宿主负责安排新会话、限制文件访问、核对原始输入来源和判断证据可信性。内容摘要与回执只记录一份观察对应的交件，不能证明收件人实际看过哪些内容、会话完全独立或业务已经通过。消息不超过 8192 字节，原始证据单独保管。件数和回执数不等于独立任务数。
+
+## Host handoff
+
+Use `start --plan FILE` to seal a private expectation, alternative and reversal condition before opening an input. Keep this optional file outside the exported source. Only the host holds the store. New trials automatically index submissions. Run `history --store DIR --input ID` to recover the plan hash, revision links, pending submissions and observed outcomes. No verdict is inferred from a missing receipt. Old unindexed trials report indexed=false. Receipts verify content, not clock trust, model independence or completeness of a host-controlled directory. Repeat observations of one submission share the input.

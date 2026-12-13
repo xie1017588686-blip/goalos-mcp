@@ -45,7 +45,7 @@ export function focusPage(item) {
     paused,needs_recheck:!!(statement?.stale || revisit || current.status==='needs_review'),
     current:{status:current.status,reason:current.reason,...(current.status==='current' &&
       {version:current.version,files:current.files.length})},
-    assessment:last,feedback:head,active_workers:active,
+    ...(item.snapshot.experiments && {experiments:item.snapshot.experiments}),assessment:last,feedback:head,active_workers:active,
     returns:item.return_receipts.length,unchecked_shown:c.pending.length,
     ...(item.github_messages && {github_messages:item.github_messages.length}),
     gaps,partial:!!(c.partial || trimmed), ...(status_notices?.length && {status_notices}),
