@@ -205,3 +205,21 @@ test('the review shortcut opens only the cited material and keeps the plan and o
   item.snapshot.statement.stale=true;
   assert.ok(!draw().some(n=>n.textContent==='Review materials'));
 });
+
+test('workspace shell loads its icons and illustrations under the existing same-origin policy', async t => {
+  const {url} = await panelFixture(t);
+  const root = await fetch(url+'/');
+  assert.match(root.headers.get('content-security-policy'),/img-src 'self';/);
+  assert.match(await root.text(),/href="\/studio.css"/);
+  const sheet = await fetch(url+'/studio.css');
+  assert.match(sheet.headers.get('content-type'),/^text\/css/);
+  const css = await sheet.text();
+  const assets = new Set(Array.from(css.matchAll(/url\(['"]?([^'")]+)/g),m=>m[1]));
+  assert.deepEqual(assets,new Set(['/agents.svg','/goal-art.svg','/symbols.svg']));
+  for (const path of assets) {
+    const response = await fetch(url+path);
+    assert.equal(response.status,200);
+    assert.match(response.headers.get('content-type'),/^image\/svg\+xml/);
+    assert.match(await response.text(),/^<svg/);
+  }
+});

@@ -8,14 +8,14 @@ import { effectiveBadgeKey, postTaskState, projectView } from './project-view.js
 const el = id => document.getElementById(id);
 const make = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
 const words = {
-  zh: { filterBoard:'搜索与筛选', projects: '活跃工单', workspace: '工作区', graph: '关系图', docs: '原件', board: '聊天板', timeline: '过程动态',
+  zh: { filterBoard:'搜索与筛选', projects: '活跃工单', workspace: '工作区', graph: '关系图', docs: '任务原件', board: '聊天板', timeline: '过程动态',
     overview: '概览', members: '成员', learning: '经验', resources:'资源', project: '项目总览', back: '返回', live: '实时', reconnecting: '正在重连', openBoard: '打开留言板原件',
-    searchNav: '搜索项目或历史工单…', historyToggle: n => `以往工单 (${n})`, otherProjects: n => `其他项目 (${n})`,
+    searchNav: '搜索工单', historyToggle: n => `以往工单 (${n})`, otherProjects: n => `其他项目 (${n})`,
     closeTask: '结单收起', reactivateTask: '重新激活', waitingTag: name => `等 ${name}`,
     noTask: '这个项目还没有任务记录。', noFiles: '本任务还没有 Markdown 原件。', noSearchHit: '没有匹配的项目或工单。' },
   en: { filterBoard:'Search and filters', projects: 'Work orders', workspace: 'Workspace', graph: 'Graph', docs: 'Originals', board: 'Chat board', timeline: 'Timeline',
     overview: 'Overview', members: 'Members', learning: 'Learnings', resources:'Resources', project: 'Project overview', back: 'Back', live: 'Live', reconnecting: 'Reconnecting', openBoard: 'Open original board',
-    searchNav: 'Search projects & history…', historyToggle: n => `History (${n})`, otherProjects: n => `Other projects (${n})`,
+    searchNav: 'Search tasks', historyToggle: n => `History (${n})`, otherProjects: n => `Other projects (${n})`,
     closeTask: 'Close to history', reactivateTask: 'Reactivate', waitingTag: name => `Wait ${name}`,
     noTask: 'This project has no task records.', noFiles: 'No Markdown documents for this task.', noSearchHit: 'No matching projects or tasks.' },
 };
@@ -32,7 +32,7 @@ let navigationKey = '';
 let subscriptionView;
 const payloadView = () => contextMode === 'resources' ? 'overview' : ['overview','graph'].includes(contextMode) ? contextMode : 'detail';
 let documentAnchor = '';
-let renderedFile, renderedText;
+let renderedFile, renderedText, renderedAnchor, renderedScope;
 let learningKey = '';
 const resources = resourceView(el('resource-view'));
 
@@ -191,7 +191,7 @@ function showPane(next, doc, anchor) {
 
 function setMenu(opened) {
   el('sidebar').classList.toggle('open', opened);
-  el('menu').setAttribute('aria-expanded', String(opened));
+  syncMenu();
   el('scrim').hidden = !opened;
 }
 
@@ -218,28 +218,36 @@ function renderTaskButton(project, task, item, labels) {
 
 function renderProjectGroup(project, item, labels, query) {
   const group = make('div', 'project-group');
+  const tint = state.projects.indexOf(project) % 5;
+  group.dataset.tint = tint;
   const activeTasks = project.tasks.filter(t => t.active);
   const historyTasks = project.tasks.filter(t => !t.active);
   const isExpanded = Boolean(query) || expanded.has(project.name);
 
   const control = make('button', 'project-button');
-  control.setAttribute('aria-expanded', String(isExpanded));
+  control.title = labels.project+' · '+project.name;
   if (contextMode === 'project' && selectedProject === project.name) control.setAttribute('aria-current', 'page');
-  control.append(make('i', 'chevron'), make('i', 'folder'), make('span', 'nav-label', project.name));
+  control.append(make('i', 'folder'), make('span', 'nav-label', project.name));
   if (activeTasks.length > 0) control.append(make('small', 'nav-count', String(activeTasks.length)));
+  const toggle = make('button','project-fold');
+  toggle.setAttribute('aria-expanded',String(isExpanded));
+  toggle.setAttribute('aria-label',project.name+' · '+(isExpanded ? (state.lang==='en'?'Collapse':'收起') : (state.lang==='en'?'Expand':'展开')));
+  toggle.append(make('i','chevron'));
+  toggle.disabled = Boolean(query);
+  toggle.onclick = () => {
+    if (isExpanded) expanded.delete(project.name);
+    else expanded.add(project.name);
+    renderNav(state.projects,currentItem(),labels);
+  };
   control.onclick = () => {
-    if (contextMode === 'project' && selectedProject === project.name) {
-      if (expanded.has(project.name)) expanded.delete(project.name);
-      else expanded.add(project.name);
-      renderNav(state.projects, currentItem(), labels);
-      return;
-    }
     expanded.add(project.name);
     selectedProject = project.name;
     setMenu(false);
     showPane('project');
   };
-  group.append(control);
+  const line = make('div','project-heading');
+  line.append(toggle,control);
+  group.append(line);
 
   if (isExpanded) {
     if (query) {
@@ -326,21 +334,36 @@ function portraits(item) {
   return pictures;
 }
 
+function locateQuote() {
+  el('body').querySelector('.document-target')?.scrollIntoView({ block:'center' });
+}
+
 function renderDocument(text, empty) {
   const body = el('body');
-  if (!documentAnchor && renderedFile === selectedFile && renderedText === text) return;
+  const jump = el('locate-quote');
+  const changed = renderedFile !== selectedFile || renderedScope !== selectedScope;
+  const reposition = changed || renderedAnchor !== documentAnchor;
+  if (!reposition && renderedText === text) return;
+  renderedScope = selectedScope;
   renderedFile = selectedFile;
+  renderedAnchor = documentAnchor;
   renderedText = text;
-  const start = documentAnchor ? text?.lastIndexOf(documentAnchor) : -1;
-  if (!(start >= 0)) {
+  const start = documentAnchor && text ? text.lastIndexOf(documentAnchor) : -1;
+  const zh = state.lang !== 'en';
+  jump.hidden = !documentAnchor;
+  jump.disabled = start < 0;
+  if (start < 0) {
+    jump.textContent = zh ? '未找到引用' : 'Quote not found';
     body.textContent = text ?? empty;
+    if (reposition) el('doc-view').scrollTop = 0;
     return;
   }
+  const repeated = text.indexOf(documentAnchor) !== start;
+  jump.textContent = repeated ? (zh ? '定位到末次匹配' : 'Last match') : (zh ? '回到引用' : 'Find quote');
   const match = make('mark', 'document-target', documentAnchor);
   body.replaceChildren(document.createTextNode(text.slice(0, start)), match,
     document.createTextNode(text.slice(start + documentAnchor.length)));
-  if (contextMode === 'docs') requestAnimationFrame(() => match.scrollIntoView({ block: 'center' }));
-  documentAnchor = '';
+  if (reposition) requestAnimationFrame(locateQuote);
 }
 
 function renderDelivery(item, language) {
@@ -451,12 +474,23 @@ function render() {
   const build = state.build;
   el('running-build').textContent = build ? 'v'+build.version+' · '+(build.commit || (language === 'zh' ? '提交号未知' : 'Unknown commit')) : '';
   renderDelivery(isProjectView ? null : item, language);
+  el('delivery-status').title = el('delivery-status').textContent;
+  el('title').title=el('title').textContent;
+  syncMenu();
+  el('originals').hidden = !item || isProjectView;
+  el('crumb').disabled = isProjectView || !selectedProject;
   renderLearningBadge(state.learning, language);
   renderNav(projects, item, labels);
   el('project-workspace').dataset.view = contextMode;
   el('workspace-toolbar').hidden = isProjectView;
   for (const tab of el('task-tabs').querySelectorAll('[data-view]')) {
-    tab.setAttribute('aria-pressed', String(tab.dataset.view === primaryView));
+    const active = tab.dataset.view === primaryView;
+    if (active && tab.getAttribute('aria-pressed') !== 'true') {
+      const tabs = el('task-tabs');
+      const rect = tab.getBoundingClientRect(), bar = tabs.getBoundingClientRect();
+      if (rect.left < bar.left || rect.right > bar.right) tabs.scrollLeft += rect.left - bar.left;
+    }
+    tab.setAttribute('aria-pressed', String(active));
   }
   updateConnection();
   el('context-title').textContent = labels[contextMode];
@@ -489,6 +523,7 @@ function render() {
     if (selectedFile === displayedFile) renderDocument(item && state.text, item ? labels.noFiles : labels.noTask);
     else {
       renderedFile = renderedText = undefined;
+      el('locate-quote').hidden = true;
       el('body').textContent = '';
     }
   }
@@ -512,6 +547,7 @@ function render() {
   controls.render(state, item, faces);
 }
 
+el('locate-quote').onclick = locateQuote;
 el('files').onchange = () => showPane('docs', el('files').value);
 el('delivery-status').onclick = () => showPane('overview');
 el('learning-status').onclick = () => showPane('learning');
@@ -519,10 +555,39 @@ el('crumb').onclick = () => { if (selectedProject && contextMode !== 'project') 
 el('nav-search').oninput = () => { navQuery = el('nav-search').value; if (state) renderNav(state.projects, currentItem()); };
 el('context-back').onclick = () => showPane(primaryView);
 for (const tab of el('task-tabs').querySelectorAll('[data-view]')) tab.onclick = () => showPane(tab.dataset.view);
-el('menu').onclick = () => setMenu(!el('sidebar').classList.contains('open'));
+el('originals').onclick = () => showPane('docs');
+const narrow = matchMedia('(max-width: 800px)');
+function syncMenu() {
+  const desktop = !narrow.matches;
+  const on = desktop ? !document.body.classList.contains('rail-hidden') : el('sidebar').classList.contains('open');
+  el('sidebar').inert = !on;
+  el('menu').setAttribute('aria-expanded',String(on));
+  el('menu').title = state?.lang==='en' ? 'Toggle sidebar' : '展开或收起项目栏';
+}
+el('menu').onclick = () => {
+  if (narrow.matches) setMenu(!el('sidebar').classList.contains('open'));
+  else { document.body.classList.toggle('rail-hidden'); syncMenu(); }
+};
+narrow.addEventListener('change',()=>setMenu(false));
+syncMenu();
+document.querySelector('.nav-search-wrap kbd').textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
 el('scrim').onclick = () => setMenu(false);
 document.addEventListener('keydown', event => {
+  if (document.querySelector('dialog[open]')) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='k') {
+    event.preventDefault();
+    document.body.classList.remove('rail-hidden');
+    setMenu(narrow.matches);
+    el('nav-search').focus();
+    el('nav-search').select();
+    return;
+  }
   if (event.key !== 'Escape') return;
+  if (event.target===el('nav-search') && navQuery) {
+    el('nav-search').value='';
+    el('nav-search').oninput();
+    return;
+  }
   setMenu(false);
   if (contextMode !== primaryView) showPane(primaryView);
 });

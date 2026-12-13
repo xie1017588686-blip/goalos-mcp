@@ -2,6 +2,8 @@ const node = (tag, text) => Object.assign(document.createElement(tag), {textCont
 const date = value => new Date(value).toLocaleString();
 const zhLabels = {
   compute:'计算环境', engine:'引擎', seat:'岗位', search:'搜索', production:'制作', knowledge:'知识', business:'业务',
+  'Role catalog · query':'按岗位查询技能目录', 'Local Markdown · find':'在本地 Markdown 原件中检索', 'Worker engine':'工位执行引擎',
+  'GoalOS MCP host only':'仅指运行 GoalOS MCP 的环境',
   task:'本任务', project:'项目共享', runtime:'当前环境', builtin:'内置', skill:'技能', configured:'已配置', route:'岗位路由',
   worked:'成功', partial:'部分可用', failed:'失败', controller:'主控', research:'研究', executor:'执行', verifier:'审核',
 };
@@ -18,7 +20,7 @@ export function resourceView(root) {
     request = new AbortController();
     const { signal } = request;
     const zh = language === 'zh';
-    const label = value => zh ? zhLabels[value] ?? value : value;
+    const label = value => zh && Object.hasOwn(zhLabels,value) ? zhLabels[value] : value;
     const title = node('h2',zh ? '已知资源' : 'Known resources');
     const form = node('form');
     const search = node('input');
@@ -50,7 +52,7 @@ export function resourceView(root) {
       const header = node('summary');
       const latest = item.reports[0];
       header.append(node('small',label(item.category) + ' · ' + label(item.source)),node('strong',item.name),
-        node('span',item.operation),node('small',latest ? who(latest) + ' · ' + status(latest)
+        node('span',label(item.operation)),node('small',latest ? who(latest) + ' · ' + status(latest)
           + (item.more_actors ? (zh ? ' 等，展开看各岗位' : ' and others') : '') : (zh ? '暂无本任务使用报告' : 'No reports for this task')));
       const body = node('div');
       card.append(header,body);
@@ -62,7 +64,7 @@ export function resourceView(root) {
           const {item:detail} = await get({id:item.id});
           if (signal.aborted) return;
           const unknown = zh ? '待核实' : 'Unknown';
-          body.append(node('p',(zh ? '入口 · ' : 'Method · ') + [detail.method,detail.skill_id].filter(Boolean).join(' · ')),
+          body.append(node('p',(zh ? '入口 · ' : 'Method · ') + [label(detail.method),detail.skill_id].filter(Boolean).join(' · ')),
             node('p',(zh ? '权限 · ' : 'Access · ') + (detail.access ?? unknown)),
             node('p',(zh ? '费用 · ' : 'Cost · ') + (detail.cost ?? unknown)));
           if (detail.trace) {

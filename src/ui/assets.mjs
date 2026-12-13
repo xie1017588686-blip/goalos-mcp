@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 
 const STATIC = {
+  '/symbols.svg': ['symbols.svg','image/svg+xml'],
+  '/studio.css': ['studio.css','text/css'],
+  '/goal-art.svg': ['goal-art.svg','image/svg+xml'],
+  '/agents.svg': ['agents.svg','image/svg+xml'],
   '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'],
   '/app.js': ['app.js', 'text/javascript'],
   '/workspace.js': ['workspace.js', 'text/javascript'],

@@ -39,7 +39,7 @@ export function panelSnapshot(item, view, audits, titles) {
     return { project, task, scope, controller, board, board_file, board_partial, process_file, activity, collaboration, files };
   }
   const { overview, panel, events, actors, partial } = item.collaboration;
-  const ids = view === 'graph' ? new Set(panel.transfers) : new Set([panel.lastReport,
+  const ids = view === 'graph' ? new Set(panel.transfers) : new Set([panel.lastReport, ...events.slice(-5).map(event => event.id),
     ...actors.flatMap(a => [a.recent,a.work]), ...overview.issues, ...overview.active.map(run => run.latest),
     ...events.filter(event => ['progress','blocked','recovered'].includes(event.kind)).slice(-3).map(event => event.id)]);
   const compact = event => ({ ...event, text: event.text.slice(0, 240), preview: event.preview?.slice(0, 160) });
