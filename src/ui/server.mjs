@@ -1,3 +1,4 @@
+import { atelierData } from './atelier/data.mjs';
 import { loadAssets } from './assets.mjs';
 import { resourceRead } from '../resources.mjs';
 import { randomBytes } from 'node:crypto';
@@ -150,6 +151,7 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
   };
   const collect = () => collectSnapshot(ctx, { readOnly, fileRevisions });
   const snapshots = snapshotStream(collect);
+  const atelier = ctx.config.workspaceView ? atelierData(ctx,readOnly) : null;
   const csrfToken = randomBytes(32).toString('hex');
   const assets = loadAssets(ctx.config, csrfToken);
 
@@ -177,6 +179,7 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
         const body = await payload(req, bodyLimit);
         if (learningWrite) {
           const out = handleLearningWrite(ctx, pathname, body);
+          atelier?.invalidate();
           snapshots.push();
           return json(res, out);
         }
@@ -207,6 +210,8 @@ export async function createUiServer(ctx, { port = 3847, readOnly = false } = {}
         return json(res, postMessage(ctx, { scope, text, sender: 'owner', sender_role: 'owner', kind: 'owner_note' }));
       }
       if (req.method !== 'GET' || writeRoute) fail(405, 'Method Not Allowed.');
+      if (atelier && pathname === '/api/atelier') return json(res,atelier.snapshot());
+      if (atelier && pathname === '/api/atelier/cover') return atelier.cover(searchParams.get('id'),res);
       if (Object.hasOwn(assets, pathname)) {
         const { type, source } = assets[pathname];
         res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
