@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { getLearningStatus, reviewLearningCandidate, triggerAutoLearning } from '../auto-learn.mjs';
 import { refreshBoardConfig, updateConfigFile } from '../config.mjs';
-import { updateLearningEntry } from '../learning.mjs';
+import { updateLearningEntry, recheckLessonIds } from '../learning.mjs';
 import { setTaskLifecycle } from '../task-lifecycle.mjs';
 import { createTaskScaffold, initWorkspace } from '../workspace-init.mjs';
 import { resolveProjectNameMap, resolveScopeTarget } from '../workspace.mjs';
@@ -70,7 +70,13 @@ export function collectLearningOverview(ctx, { scope, readOnly = false, filter, 
     ['relevant',scope ? ["verified_status='verified' AND (project='common' OR (project=? AND (scope_level!='task' OR task_scope=?)))",targetProject,scope]
       : ["verified_status='verified'"]],
   ]);
-  const [condition,...params] = filters.get(filter) ?? ['1'];
+  // Derive the tab before paging. Never change the historical approval.
+  const blocked=recheckLessonIds(ctx);
+  const flag='id IN (SELECT value FROM json_each(?))';
+  const status="CASE WHEN verified_status='verified' AND "+flag+" THEN 'unverified' ELSE verified_status END";
+  const [base,...params]=filters.get(filter)??['1'];
+  const condition=base.replace('verified_status',status);
+  if(condition!==base) params.unshift(JSON.stringify(blocked));
   const total = ctx.db.prepare('SELECT count(*) AS n FROM learnings WHERE '+condition).get(...params).n;
   const start = Number.isSafeInteger(offset) && offset>=0 && offset<total ? offset : 0;
   const allLearnings = ctx.db.prepare(
@@ -84,6 +90,7 @@ export function collectLearningOverview(ctx, { scope, readOnly = false, filter, 
      LIMIT 120 OFFSET ?`
   ).all(...params,start).map(evidence).map(row => ({
     ...row,
+    ...(blocked.includes(row.id) && {needs_recheck:true,verified_status:row.verified_status==='verified'?'unverified':row.verified_status}),
     project_label: row.project === 'common' ? 'common' : (row.project_name || nameMap.get(row.project) || row.project),
     scope_level: row.scope_level || (row.project === 'common' ? 'common' : 'project'),
     relevant_to_scope: !scope
@@ -186,7 +193,8 @@ export function handleLearningWrite(ctx, pathname, body) {
         project: body.project,
         task: body.task,
         goal: body.goal,
-        authorize: body.authorize === true,
+        authorize: body.newProject !== true && body.authorize === true,
+        newProject: body.newProject === true,
       });
     }
     const res = initWorkspace({

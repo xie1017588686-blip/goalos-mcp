@@ -119,3 +119,26 @@ test('a headless receiver runs on a fresh copy and only the selected observation
   assert.ok(!JSON.stringify(result).includes('private reproduction data'));
   await assert.rejects(trialRound({store,id,to:target('silent')},async()=>{}),/No observation/);
 });
+
+test('private expectations stay sealed, host distinguishes untested revisions from repeat observations',async t=>{
+  const {trialHistory}=await import('../src/trial.mjs');
+  const f=setup(t),{store,source,target}=f;
+  const plan=target('expected');
+  writeFileSync(plan,'hidden expected result');
+  const input=startTrial({...f,plan}).id;
+  const a=submitTrial({store,input,source});
+  assert.equal(trialHistory({store,input}).pending,1);
+  const session=target('observer');
+  const {token}=openTrial({store,id:a.id,to:session});
+  assert.deepEqual(readdirSync(session).sort(),['GOAL.md','work']);
+  observeTrial({store,session,token,status:'blocked',proof:plan,message:plan});
+  writeFileSync(f.file,'revised');
+  submitTrial({store,input,parent:a.id,source});
+  const log=trialHistory({store,input});
+  assert.equal(log.blocked,1);
+  assert.equal(log.attempts.length,2);
+  assert.equal(log.pending,1);
+  assert.ok(!JSON.stringify(log).includes('hidden expected'));
+  writeFileSync(join(store,log.plan),'changed');
+  assert.throws(()=>trialHistory({store,input}),/changed/);
+});

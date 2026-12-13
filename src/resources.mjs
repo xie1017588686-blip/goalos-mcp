@@ -154,3 +154,10 @@ export function resourceUpdate(ctx, args, {worker} = {}) {
       who.run?.worker_id ?? null,outcome,field(args.evidence,400),now);
   return {scope,id,outcome,observed_at:now};
 }
+
+// A successful report is only a reason to revisit a deferred choice.
+export function resourceSignal(db,scope,id) {
+  return db.prepare(`SELECT seq,outcome FROM resource_observations
+    WHERE scope=? AND resource_id=? AND environment=? ORDER BY seq DESC LIMIT 1`)
+    .get(scope,id,environment());
+}

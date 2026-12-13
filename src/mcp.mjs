@@ -276,6 +276,7 @@ const CONTROLLER_TOOLS = [
         good_example: { type: 'string' },
         check_how: { type: 'string' },
         scope_limit: { type: 'string' },
+        controller_id:{type:'string'},depends_on:{type:'array',minItems:1,maxItems:12,uniqueItems:true,items:{type:'string'}},
         evidence_path: { type: 'string' }, rationale: { type: 'string' }, evidence_quote: { type: 'string' },
         verified_status: { type: 'string', enum: ['unverified', 'verified', 'deprecated'] },
       },

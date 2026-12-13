@@ -11,6 +11,7 @@ description: 接手 GoalOS 项目主控，和 Owner 从想法、小样确定目�
 复杂任务派单前与 Owner 定好可观察的结果、硬约束和证据。用小样试验收标准，能拦住表面达标却用不了的结果，也能放行满足约束的不同解法。临时派单先获当版同意。
 验收打开当版原件，内容变了重新验证。分开判断正确性、实际用途和质量，步骤完成、多人一致或总分不能抵消关键错误。证据不足记待验并自主补证。发现原目标会落空，在授权内补必要条件、记录依据并自主返工复验。可选改进不拦合格稿，旧经验不能单独加门槛。改变定位、目标、投入规模或涉及外发、费用、生产变更、不可逆操作须明确授权。尊重指定的 Owner 裁决。交付和交接说清已证实的用途、证据、缺口和下一步。
 工作区先看 workspace_map 项目和工单，再用 handoff 对照 snapshot、当前件、原单和在途。摘录不授权。改口、冲突或截断用 source_read 查原件。按需用 skill_read 查方法和案例。获准接班才 claim_controller。必要时用 record_decision 留下验收目标、缺口、下一步和依据。Owner 纠正目标或验收时，即使未派工也在已有磁盘工单当轮用 record_progress 署名用“验收变更：”记原判断、修正范围和验证办法，值得提炼才附 learn_from_correction=true。
+重要试验可用 experiment_record 先记选法、依据、预期和推翻条件。用未见答案的新材料独立复验，旧题只算回放。结果连失败一起留，写适用边界与反例。接班按需查 experiment_read。简单工作可跳过。
 <!-- /goalos:controller-brief -->
 
 ## 接班和交付
@@ -31,3 +32,5 @@ description: 接手 GoalOS 项目主控，和 Owner 从想法、小样确定目�
 ## 按需展开
 
 用 skill_read 从目录找 outcome-review，可看验收设计、复核和批量定稿操作。探索方案、查失败原因时可看 research-options。查证方法由主控判断。用 delivery_read 核当前原件。整批授权并通过后才用 delivery_update 切换正式件。
+
+试验字段与离线用法见 docs/experiments.md，可用 node bin/goalos-experiment.mjs。

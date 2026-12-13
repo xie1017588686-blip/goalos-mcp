@@ -261,7 +261,7 @@ export function initWorkspace({
   };
 }
 
-export function createTaskScaffold(config, { project, task, goal = '', authorize = false } = {}) {
+export function createTaskScaffold(config, { project, task, goal = '', authorize = false, newProject = false } = {}) {
   const cleanProject = safeSegment(project, 'project');
   const cleanTask = safeSegment(task, 'task');
   const projectDir = config.extraProjects?.[cleanProject]
@@ -285,6 +285,15 @@ export function createTaskScaffold(config, { project, task, goal = '', authorize
     boardFile,
   });
 
+  if (newProject) {
+    if (cleanProject.startsWith('.') || cleanTask.startsWith('.') || config.extraProjects?.[cleanProject]) {
+      throw new Error('Choose a new workspace project.');
+    }
+    // Reserve a fresh directory before writing. An unassigned task is otherwise treated as history.
+    mkdirSync(projectDir);
+    const status = config.lang === 'en' ? 'Status: active' : '状态：进行中';
+    docs[briefFile] = docs[briefFile].replace('\n', '\n\n' + status + '\n');
+  }
   mkdirSync(taskDir, { recursive: true });
   const createdFiles = [];
   const targets = [

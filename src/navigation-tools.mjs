@@ -1,11 +1,12 @@
 import { resourceRead, resourceUpdate, categories, outcomes } from './resources.mjs';
-import { feedbackRead, recordFeedback, decisionHistory, readSource, recordDecision, requireLead, taskFiles, workspaceMap } from './navigation.mjs';
+import { readExperiment, recordExperiment, feedbackRead, recordFeedback, decisionHistory, readSource, recordDecision, requireLead, taskFiles, workspaceMap } from './navigation.mjs';
 import { archiveVersion, listVersions, publishCurrent, readPublished, restoreVersion } from './deliverables.mjs';
 import { exportLessons, learningHistory } from './learning.mjs';
 import { readSkill } from './skills.mjs';
 
 const str={type:'string'}, positive={type:'integer',minimum:1}, zero={type:'integer',minimum:0};
 const page={offset:zero,limit:positive};
+const depends_on={type:'array',maxItems:12,uniqueItems:true,items:str};
 const lead={scope:str,controller_id:str};
 function tool(name,description,properties,required,run,read=true) {
   return {name,description,run,
@@ -40,6 +41,15 @@ export const workerReport = tool('resource_update','Report one observed result f
   (ctx,args,worker)=>resourceUpdate(ctx,args,{worker}),false);
 
 export const leadTools = [
+  tool('experiment_read','Optional task experiments, newest first. Filter by attempt id. Check stale flags across all phases. Holdout is self-reported.',
+    {...lead,id:str,before:positive},['scope','controller_id'],readExperiment),
+  tool('experiment_record','Append one phase per attempt id. Plan before observing, first citation is test input. Result needs actual, verdict and why. Review needs decision, limits, counterexample and why. Optional depends_on links retained attempts. Use retest_of on a fresh plan to replace an open recheck. Withdraw with why and evidence.',
+    {...lead,id:str,depends_on,retest_of:str,phase:{enum:['plan','result','review','withdraw'],type:'string'},evidence:{...evidence,maxItems:4},
+      question:str,choice:str,why:str,expected:str,disprove:str,exposure:{type:'string',enum:['exploration','replay','holdout']},
+      alternatives:{type:'array',maxItems:4,items:{type:'object',properties:{option:str,reason:str,revisit:str},required:['option','reason','revisit'],additionalProperties:false}},
+      actual:str,verdict:{type:'string',enum:['supported','refuted','uncertain']},
+      decision:{type:'string',enum:['retain','retest','retire']},limits:str,counterexample:str},
+    ['scope','controller_id','id','phase','why','evidence'],recordExperiment,false),
   tool('resource_update','Register one operation with category, name, operation and method. Optional access and cost. Task only unless explicitly shared with the project. Report with id, outcome and evidence. Retire by id in original task. No secrets, no execution.',
     {...lead,...reportFields,action:{type:'string',enum:['register','report','retire']},
       category:{type:'string',enum:categories},visibility:{type:'string',enum:['task','project']},
@@ -47,8 +57,8 @@ export const leadTools = [
     ['scope','action','controller_id'],(ctx,args)=>resourceUpdate(ctx,args),false),
   tool('feedback_read','See latest observations in this task, unresolved first. With id, see all revisions newest first. Recheck stale judgments. These records never grant approval.',
     {scope:str,id:str,...page,limit:{...positive,maximum:30}},['scope'],feedbackRead),
-  tool('feedback_record','Record an observation or judge it against originals. New: expected_revision=0 and observation. Update: id and prior revision, omit observation. Cite source_read evidence. Give reason for any judgment. Adopted is pending verification. Resolved means the controller reports a successful retest. No automatic changes.',
-    {...lead,id:str,expected_revision:zero,observation:str,reason:str,
+  tool('feedback_record','Record an observation or judge it against originals. New: expected_revision=0 and observation. Update: id and prior revision, omit observation. Cite source_read evidence. Give reason for any judgment. Adopted is pending verification. Resolved means the controller reports a successful retest. Deferred items may set revisit_at (ISO with timezone) or revisit_resource (local resource id). A fresh success prompts recheck only.',
+    {...lead,id:str,expected_revision:zero,observation:str,reason:str,revisit_at:str,revisit_resource:str,
       verdict:{type:'string',enum:['open','adopted','dismissed','resolved','deferred']},evidence},
     ['scope','controller_id','expected_revision','evidence'],(ctx,args)=>recordFeedback(ctx,args),false),
   tool('task_files','List inspectable working documents in an authorized task. Pass folder to descend. Use source_read with document to inspect drafts. Only delivery_read can establish current status.',
@@ -59,7 +69,7 @@ export const leadTools = [
     {scope:str,id:positive,limit:positive,before_revision:positive},['scope','id'],
     (ctx,args)=>learningHistory(ctx,args,{controller:true})),
   tool('record_decision','Record the gap to the agreed goal and next action. Cite exact source_read anchors with digests. Cite the output itself to detect replacement. Use review for tested candidates. done requires a verified published set and a cleared hold. expected_revision is the previous assessment revision, initially 0. No acceptance, deployment or dispatch occurs.',
-    assessment,Object.keys(assessment),recordDecision,false),
+    {...assessment,depends_on},Object.keys(assessment),recordDecision,false),
   tool('delivery_update','Set a whole accepted batch current with action publish, submission_ids and expected_version (null initially). Archive or restore a historical version without deleting originals or replacing current.',
     {...lead,action:{type:'string',enum:['publish','archive','restore']},
       submission_ids:{type:'array',items:str,minItems:1,uniqueItems:true},expected_version:{type:['string','null']},version:str},

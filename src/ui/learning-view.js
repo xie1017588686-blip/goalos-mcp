@@ -544,6 +544,7 @@ export function learningView(container, { openDocument, onWorkspaceInitialized }
         make('span', 'lrn-badge', t.roles[item.role] ?? item.role),
         make('span', 'lrn-badge', t.recorded(item.hit_count)),
       );
+      if(item.needs_recheck) tags.append(make('span','lrn-badge',language==='en'?'Source needs rechecking':'依据待复核'));
       top.append(titleBox, tags);
       card.append(top, renderFields(item, t, false));
 
@@ -563,7 +564,7 @@ export function learningView(container, { openDocument, onWorkspaceInitialized }
             await refresh();
           }
         };
-        if (item.verified_status !== 'verified') {
+        if (!item.needs_recheck && item.verified_status !== 'verified') {
           const btn = make('button', 'lrn-btn lrn-btn-primary', item.verified_status === 'deprecated' ? t.restore : t.approve);
           btn.type = 'button';
           btn.disabled = busy;

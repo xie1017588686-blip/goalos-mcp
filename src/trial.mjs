@@ -91,14 +91,20 @@ function changes(before,after) {
 }
 
 // Only exported files are inputs. No prescribed reasoning or target answer.
-export function startTrial({store,goal,source}) {
+export function startTrial({store,goal,source,plan}) {
   const input=root(source);
   separate(input,child(root(dirname(resolve(store))),basename(resolve(store))));
   return fresh(store,dir=>{
     const request=read(goal);
     if(!request.toString().trim()) throw Error('Missing user goal.');
     const files=snapshot(dir,input);
-    return {id:save(dir,encode({type:'input',goal:save(dir,request),files})),files:files.length};
+    const meta={started_at:new Date().toISOString()};
+    if(plan!==undefined) {
+      const bytes=read(plan);
+      if(!bytes.length||bytes.length>32768) throw Error('Supply a short private trial plan');
+      meta.plan=save(dir,bytes);
+    }
+    return {id:save(dir,encode({type:'input',goal:save(dir,request),files,...meta})),files:files.length};
   });
 }
 
@@ -108,7 +114,10 @@ export function submitTrial({store,input,source,parent}) {
   if (parent && prior.input!==input) throw Error('Unrelated trial.');
   const files=snapshot(dir,source);
   const delta=changes(prior.files,files);
-  const id=save(dir,encode({type:'submission',input,parent:parent??null,files}));
+  const id=save(dir,encode({type:'submission',input,parent:parent??null,files,submitted_at:new Date().toISOString()}));
+  const index=join(dir,'submitted-'+id);
+  try {writeFileSync(index,id,{flag:'wx',mode:0o600});}
+  catch(error){if(error.code!=='EEXIST'||read(index).toString()!==id) throw error;}
   return {id,input,files:files.length,changed:delta};
 }
 
@@ -201,4 +210,40 @@ export function verifyTrialMaterial({store,id,source,goal,paths}) {
   if (hash(read(goal))!==input.goal || !paths?.some(p=>submitted.files.some(f=>!f.empty && f.path===p))
       || changes(submitted.files,snapshot(dir,source,true)).length)
     throw Error('Trial goal or files differ from this task. Cite a matching export.');
+}
+
+
+// Host-only reconstruction. No answer, file paths, plan text or feedback
+// excerpts are sent to the author. A fresh receiver is a repeat, not a new input.
+export function trialHistory({store,input}) {
+  const dir=root(store),base=record(dir,input,'input');
+  load(dir,base.goal);
+  if(base.plan) load(dir,base.plan);
+  const attempts=new Map(),locks=[];
+  for(const file of readdirSync(dir)) {
+    if(/^result-[a-f0-9]{64}$/.test(file)) locks.push(file);
+    if(!/^submitted-[0-9a-f]{64}$/.test(file)) continue;
+    // Arbitrary original files may also contain JSON. Only follow submissions
+    // indexed by the host. Never interpret uploaded content as a receipt.
+    const id=file.slice(10);
+    if(read(join(dir,file)).toString()!==id) throw Error('Mismatched submission.');
+    const submission=record(dir,id,'submission');
+    if(submission.input!==input) continue;
+    const parent=submission.parent;
+    const prior=parent?record(dir,parent,'submission'):base;
+    if(parent && prior.input!==input) throw Error('Unrelated trial.');
+    attempts.set(id,{id,parent,at:submission.submitted_at,
+      changed:changes(prior.files,submission.files).length,results:[]});
+  }
+  for(const file of locks.sort()) {
+    const receipt=read(join(dir,file)).toString();
+    const {id,token}=record(dir,receipt,'observation');
+    if(file!=='result-'+token) throw Error('Mismatched result.');
+    const {status,evidence}=trialFeedback({store,id,receipt});
+    if(attempts.has(id)) attempts.get(id).results.push({receipt,status,evidence});
+  }
+  const rows=[...attempts.values()].sort((a,b)=>a.at.localeCompare(b.at));
+  return {input,started_at:base.started_at??null,goal:base.goal,plan:base.plan??null,
+    indexed:!!base.started_at,attempts:rows,pending:rows.filter(r=>!r.results.length).length,
+    blocked:rows.flatMap(r=>r.results).filter(t=>t.status==='blocked').length};
 }

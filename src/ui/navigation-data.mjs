@@ -70,7 +70,8 @@ function feedbackSummary(feedback) {
   // Preserve the server's newest-first order within each group. Counts cover
   // the whole task, including items outside this three-record preview.
   return { total:count(total), open:count(open), deferred:count(feedback.deferred), stale:count(stale),
-    items:items.slice(0,3).map(({ id, revision, observation, verdict, reason, stale }) => ({
+    items:items.slice(0,3).map(({ id, revision, observation, verdict, reason, stale, revisit_due }) => ({
+      ...(revisit_due===true && {revisit_due:true}),
       id:typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : null,
       revision:count(revision), observation:feedbackText(observation),
       verdict:['open','adopted','dismissed','resolved','deferred'].includes(verdict) ? verdict : 'open',
@@ -100,6 +101,11 @@ export function navigationData({ snapshot, scope, files }, audits = [], titles) 
         note({source:document,anchor}) ?? (localName(document) && /^[a-f0-9]{64}$/.test(sha256)
           ? {source:document,path:document,sha256} : null)).filter(Boolean),
     },
+    ...(snapshot.experiments && {experiments:{
+      open:snapshot.experiments.open,retests:snapshot.experiments.retests,stale:snapshot.experiments.stale,
+      dependencies:snapshot.experiments.dependencies,withdrawn:snapshot.experiments.withdrawn,
+      pending_results:snapshot.experiments.awaiting_result,pending_reviews:snapshot.experiments.awaiting_review,
+    }}),
     feedback:feedbackSummary(snapshot.feedback),
     worker_inputs:workerInputs(worker_inputs,audits,titles),
   };
