@@ -59,8 +59,8 @@ function starterDocs({ lang, projectName, taskName, goal, briefFile, processFile
       ? `# ${projectName}\n\nGoalOS project workspace.\n\n## Rules\n\n- Keep task briefs, progress notes, and board records in this project's task folder.\n- Deliver verifiable originals before claiming completion.\n`
       : `# ${projectName}\n\nGoalOS 项目工作区。\n\n## 项目约定\n\n- 每个任务的原单、过程记录和留言板统一保存在本项目的任务目录中。\n- 交付前先打开真实产物核验，不凭感觉宣称完成。\n`,
     [briefFile]: en
-      ? `# ${taskName}\n\n## Goal\n\n${cleanGoal || 'Describe the concrete user-verifiable outcome for this task.'}\n\n## Done When\n\n- [ ] Core output is written and opened for direct verification.\n- [ ] Progress and review result are recorded in \`${processFile}\` and \`${boardFile}\`.\n`
-      : `# ${taskName}\n\n## 目标\n\n${cleanGoal || '写清本任务最终要交付、且使用者能当场检验的结果。'}\n\n## 验收条件\n\n- [ ] 核心交付物已落盘并打开原件核验。\n- [ ] 推进经过与验收结论已记录到 \`${processFile}\` 与 \`${boardFile}\`。\n`,
+      ? `# ${taskName}\n\n## Goal\n\n${cleanGoal || 'Describe the concrete user-verifiable outcome for this task.'}\n\n## Done When\n\n- [ ] The intended user can achieve the agreed outcome in the actual use case. Specify the observable result and evidence here.\n- [ ] Open the current deliverable and check the required constraints. Mark unsupported claims as pending.\n- [ ] Progress and review result are recorded in \`${processFile}\` and \`${boardFile}\`.\n`
+      : `# ${taskName}\n\n## 目标\n\n${cleanGoal || '写清本任务最终要交付、且使用者能当场检验的结果。'}\n\n## 验收条件\n\n- [ ] 在约定场景下，使用者能完成目标。请在此写明可观察的结果和验证依据。\n- [ ] 已打开当版原件，逐项核对必需条件。证据不足的结论标为待验。\n- [ ] 推进经过与验收结论已记录到 \`${processFile}\` 与 \`${boardFile}\`。\n`,
     [processFile]: en
       ? `# Process Log · ${taskName}\n\n<!-- Record meaningful steps, blockers, decisions, and evidence here. -->\n`
       : `# 过程记录 · ${taskName}\n\n<!-- 在此记录关键步骤、卡点、选路依据与核验证据。 -->\n`,

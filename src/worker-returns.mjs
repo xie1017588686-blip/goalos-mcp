@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
+import { buildReviewInstruction } from './auto-learn.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const runFile = promisify(execFile);
@@ -29,7 +30,8 @@ export function codexQueueHost(env = process.env, invoke = runFile) {
         'GoalOS learning review ready',
         `Task scope: ${scope}. Candidate: ${candidate_id}.`,
         `Summary: ${pattern.replace(/\s+/g, ' ').trim()}. Suggested scope: ${suggested_scope}.`,
-        'Use GoalOS handoff with the exact task scope to read the draft. After reading, tell the Owner in one sentence what it prevents and ask for their decision. Use learning_review only after the Owner decides.',
+        'Use GoalOS handoff with the exact task scope to read the draft.',
+        buildReviewInstruction('en', 1),
       ].join('\n');
       return enqueue(message, target);
     },

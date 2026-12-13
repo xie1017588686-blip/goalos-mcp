@@ -2,9 +2,10 @@ import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { ensureRuntimeLayout, validateScope } from './config.mjs';
+import { rankLessons } from './lesson-ranking.mjs';
 import { discoverWorkspace, diskProjectId, resolveScopeTarget } from './workspace.mjs';
 
-const VALID_ROLES = new Set(['controller', 'executor', 'verifier', 'all']);
+const VALID_ROLES = new Set(['controller', 'executor', 'verifier', 'research', 'all']);
 const VALID_STATUS = new Set(['unverified', 'verified', 'deprecated']);
 const VALID_SCOPE_LEVELS = new Set(['task', 'project', 'common']);
 
@@ -25,7 +26,7 @@ function resolveProjectLabel(config, projectId) {
 }
 
 function isKnownProject(config, projectId) {
-  if (projectId === 'common' || Boolean(config.projects[projectId])) return true;
+  if (projectId === 'common' || Object.hasOwn(config.projects,projectId) && Boolean(config.projects[projectId])) return true;
   if (diskProjectId(projectId)) {
     return discoverWorkspace(config).some(p => p.projectId === projectId);
   }
@@ -35,7 +36,7 @@ function isKnownProject(config, projectId) {
 export function writeLearningSnapshot(ctx, project) {
   ensureRuntimeLayout(ctx.config);
   const rows = ctx.db.prepare(
-    `SELECT project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
+    `SELECT project, scope_level, task_scope, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
      FROM learnings WHERE project = ? ORDER BY updated_at DESC`
   ).all(project);
 
@@ -52,7 +53,81 @@ export function writeLearningSnapshot(ctx, project) {
   return target;
 }
 
-export function recordLearning(ctx, {
+// SQLite is authoritative. A failed derivative export must not cause
+// a second approval or inflate the write counter on a caller retry.
+export function exportLessons(ctx,{project}) {
+  return snapshot(ctx,project,false);
+}
+
+function snapshot(ctx,project,committed) {
+  let known=false;
+  try {
+    known=typeof project==='string' && /^[a-zA-Z0-9_-]+$/.test(project) && isKnownProject(ctx.config,project);
+    if (!known) throw new Error('Select a known project for export.');
+    return {snapshot_path:writeLearningSnapshot(ctx,project)};
+  } catch(error) {
+    if (!known && !committed) throw error;
+    return {snapshot_path:null,snapshot_warning:{project,code:error.code ?? 'export_failed',retry:'learning_snapshot'}};
+  }
+}
+
+function changeLearning(db, change) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = change();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+// Dispatch stores {id, updated_at}. Rapid edits must never share a version.
+function versionTime(previous) {
+  return new Date(Math.max(Date.now(), (Date.parse(previous?.updated_at) || 0) + 1)).toISOString();
+}
+
+function saveVersion(db, item, source, scope, details) {
+  db.prepare(`INSERT INTO learning_history(learning_id,source,source_scope,item,details)
+    VALUES (?,?,?,?,?)`).run(item.id, source, scope || '', JSON.stringify(item), JSON.stringify(details));
+}
+
+export function recordLearning(ctx, input, review) {
+  const row = changeLearning(ctx.db, () => {
+    const saved = upsertLearning(ctx, input);
+    const details = {
+      rationale: typeof input.rationale === 'string' ? input.rationale : '',
+      evidence_quote: typeof input.evidence_quote === 'string' ? input.evidence_quote : '',
+    };
+    if (review) {
+      const { candidate, note, decidedAt } = review;
+      const decision = ctx.db.prepare(`UPDATE learning_candidates SET status='approved',
+        decided_scope=?, decision_note=?, decided_at=? WHERE candidate_id=? AND status='pending_review'`)
+        .run(saved.scope_level, note, decidedAt, candidate.candidate_id);
+      if (!decision.changes) throw new Error('This lesson draft has already been reviewed.');
+      const run = ctx.db.prepare('SELECT trigger_source, engine, context_note FROM learning_runs WHERE run_id=?')
+        .get(candidate.run_id);
+      Object.assign(details, {
+        candidate_id: candidate.candidate_id, run_id: candidate.run_id, decision_note: note,
+        suggested_scope: candidate.suggested_scope, decided_at: decidedAt,
+        original: review.original, ...run,
+      });
+    } else {
+      // Store only accepted fields. Never copy unrelated request metadata.
+      details.original = Object.fromEntries([...Object.keys(saved), 'scope', 'rationale', 'evidence_quote']
+        .filter(k => typeof input[k] === 'string').map(k => [k, input[k]]));
+    }
+    saveVersion(ctx.db, saved, review ? 'review' : 'manual', review?.candidate.scope ?? input.scope, details);
+    return saved;
+  });
+  return {
+    status: 'recorded', merged: row.hit_count > 1, item: row,
+    ...snapshot(ctx,row.project,true),
+  };
+}
+
+function upsertLearning(ctx, {
   scope,
   project,
   scope_level,
@@ -116,14 +191,15 @@ export function recordLearning(ctx, {
     scope_limit: requireText(scope_limit, 'scope_limit'),
     evidence_path: requireText(evidence_path, 'evidence_path'),
   };
-  const updatedAt = new Date().toISOString();
-
-  ctx.db.prepare(
+  const previous = ctx.db.prepare(`SELECT updated_at FROM learnings
+    WHERE project=? AND role=? AND pattern=? AND scope_level=? AND task_scope=?`)
+    .get(resolvedProject, role, fields.pattern, level, taskScope);
+  return ctx.db.prepare(
     `INSERT INTO learnings (
        project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path,
        verified_status, hit_count, updated_at, scope_level, task_scope, project_name
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
-     ON CONFLICT(project, role, pattern) DO UPDATE SET
+     ON CONFLICT(project, role, pattern, scope_level, task_scope) DO UPDATE SET
        when_it_happens = excluded.when_it_happens,
        bad_example = excluded.bad_example,
        good_example = excluded.good_example,
@@ -135,8 +211,8 @@ export function recordLearning(ctx, {
        task_scope = excluded.task_scope,
        project_name = CASE WHEN excluded.project_name != '' THEN excluded.project_name ELSE learnings.project_name END,
        hit_count = learnings.hit_count + 1,
-       updated_at = excluded.updated_at`
-  ).run(
+       updated_at = excluded.updated_at RETURNING *`
+  ).get(
     resolvedProject,
     role,
     fields.pattern,
@@ -147,26 +223,23 @@ export function recordLearning(ctx, {
     fields.scope_limit,
     fields.evidence_path,
     verified_status,
-    updatedAt,
+    versionTime(previous),
     level,
     taskScope,
     projectName
   );
-
-  const row = ctx.db.prepare(
-    'SELECT * FROM learnings WHERE project = ? AND role = ? AND pattern = ?'
-  ).get(resolvedProject, role, fields.pattern);
-
-  const snapshotPath = writeLearningSnapshot(ctx, resolvedProject);
-  return {
-    status: 'recorded',
-    merged: row.hit_count > 1,
-    item: row,
-    snapshot_path: snapshotPath,
-  };
 }
 
-export function queryLearning(ctx, {
+export function queryLearning(ctx, options) {
+  return readLessons(ctx, options);
+}
+
+// StatementSync.iterate was added after the earliest supported Node 22 builds.
+function rowsOf(stmt,...params) {
+  return typeof stmt.iterate === 'function' ? stmt.iterate(...params) : stmt.all(...params);
+}
+
+function readLessons(ctx, {
   scope,
   project,
   role,
@@ -177,7 +250,7 @@ export function queryLearning(ctx, {
   include_all_tasks = false,
   include_meta = false,
   limit = 10,
-} = {}) {
+} = {}, candidates = false) {
   let targetProject = project ? String(project).trim() : null;
   let exactTaskScope = null;
   if (scope) {
@@ -204,8 +277,8 @@ export function queryLearning(ctx, {
     if (exactTaskScope) {
       clauses.push("(scope_level != 'task' OR task_scope = ?)");
       params.push(exactTaskScope);
-    } else if (targetProject && targetProject !== 'common') {
-      // Project-wide queries without a specific task scope omit other tasks' private lessons unless requested.
+    } else {
+      // A broad search is never a substitute for a task-scoped request.
       clauses.push("scope_level != 'task'");
     }
   }
@@ -232,6 +305,11 @@ export function queryLearning(ctx, {
     ? 'id, project, project_name, scope_level, task_scope, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at'
     : 'project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at';
 
+  // Apply scope and approval before ranking. A popular unrelated row must not
+  // evict a relevant candidate before its trigger has even been examined.
+  if (candidates) {
+    return rowsOf(ctx.db.prepare(`SELECT ${columns} FROM learnings ${where}`), ...params);
+  }
   const items = ctx.db.prepare(
     `SELECT ${columns}
      FROM learnings ${where}
@@ -248,26 +326,20 @@ export function queryLearning(ctx, {
   };
 }
 
-export function selectInjectedLearnings(ctx, { scope, role = 'executor', limit } = {}) {
-  const max = Number.isInteger(limit) ? limit : (ctx.config.autoLearn?.maxInject ?? 8);
-  if (max <= 0) return [];
-  try {
-    const res = queryLearning(ctx, {
-      scope,
-      role,
-      include_common: true,
-      verified_only: true,
-      include_deprecated: false,
-      include_meta: true,
-      limit: max,
-    });
-    return res.items;
-  } catch {
-    return [];
-  }
+export function selectInjectedLearnings(ctx, { scope, role = 'executor', text, limit } = {}) {
+  const max = Math.min(ctx.config.autoLearn?.maxInject ?? 8, limit ?? 20);
+  if (!scope || !text?.trim() || max <= 0) return [];
+  const rows = readLessons(ctx, { scope, role, verified_only: true, include_meta: true }, true);
+  return rankLessons(rows, text, max);
 }
 
-export function updateLearningEntry(ctx, { id, verified_status, scope_level, scope }) {
+export function updateLearningEntry(ctx, input) {
+  const { row, oldProject } = changeLearning(ctx.db, () => updateEntry(ctx, input));
+  const warnings=[...new Set([row.project,oldProject])].map(project=>snapshot(ctx,project,true).snapshot_warning).filter(Boolean);
+  return warnings.length ? {...row,snapshot_warnings:warnings} : row;
+}
+
+function updateEntry(ctx, { id, verified_status, scope_level, scope }) {
   const numericId = Number(id);
   if (!Number.isInteger(numericId) || numericId <= 0) throw new Error('Invalid learning id.');
   const existing = ctx.db.prepare('SELECT * FROM learnings WHERE id = ?').get(numericId);
@@ -276,7 +348,7 @@ export function updateLearningEntry(ctx, { id, verified_status, scope_level, sco
   const nextStatus = verified_status ?? existing.verified_status;
   if (!VALID_STATUS.has(nextStatus)) throw new Error(`Invalid verified_status "${nextStatus}".`);
 
-  let nextLevel = scope_level ?? existing.scope_level ?? (existing.project === 'common' ? 'common' : 'project');
+  const nextLevel = scope_level ?? existing.scope_level ?? (existing.project === 'common' ? 'common' : 'project');
   if (!VALID_SCOPE_LEVELS.has(nextLevel)) throw new Error(`Invalid scope_level "${nextLevel}".`);
 
   let nextProject = existing.project;
@@ -289,7 +361,7 @@ export function updateLearningEntry(ctx, { id, verified_status, scope_level, sco
     nextProjectName = 'common';
     nextTaskScope = '';
   } else if (nextLevel === 'task') {
-    const targetScope = scope || existing.task_scope;
+    const targetScope = scope_level ? scope || existing.task_scope : existing.task_scope;
     if (!targetScope) throw new Error('Changing to task scope requires a valid scope.');
     validateScope(targetScope);
     const target = resolveScopeTarget(ctx.config, targetScope);
@@ -306,12 +378,83 @@ export function updateLearningEntry(ctx, { id, verified_status, scope_level, sco
     nextTaskScope = '';
   }
 
-  const updatedAt = new Date().toISOString();
-  ctx.db.prepare(
-    `UPDATE learnings SET project = ?, project_name = ?, scope_level = ?, task_scope = ?, verified_status = ?, updated_at = ? WHERE id = ?`
-  ).run(nextProject, nextProjectName, nextLevel, nextTaskScope, nextStatus, updatedAt, numericId);
+  const collision = ctx.db.prepare(`SELECT id FROM learnings WHERE project=? AND role=? AND pattern=?
+    AND scope_level=? AND task_scope=? AND id<>?`)
+    .get(nextProject, existing.role, existing.pattern, nextLevel, nextTaskScope, numericId);
+  if (collision) throw new Error(`Learning #${collision.id} already has this title and role in that scope. Compare both entries before moving. No changes saved.`);
+  const row = ctx.db.prepare(
+    `UPDATE learnings SET project = ?, project_name = ?, scope_level = ?, task_scope = ?, verified_status = ?, updated_at = ? WHERE id = ? RETURNING *`
+  ).get(nextProject, nextProjectName, nextLevel, nextTaskScope, nextStatus, versionTime(existing), numericId);
+  const prior = latestVersion(ctx.db, numericId);
+  const { rationale, evidence_quote } = JSON.parse(prior?.details ?? '{}');
+  saveVersion(ctx.db, row, 'update', prior?.source_scope || existing.task_scope,
+    { rationale, evidence_quote, previous_revision: prior?.revision });
+  return { row, oldProject };
+}
 
-  writeLearningSnapshot(ctx, nextProject);
-  if (oldProject !== nextProject) writeLearningSnapshot(ctx, oldProject);
-  return ctx.db.prepare('SELECT * FROM learnings WHERE id = ?').get(numericId);
+function latestVersion(db, id) {
+  return db.prepare('SELECT * FROM learning_history WHERE learning_id=? ORDER BY revision DESC LIMIT 1').get(id);
+}
+
+function visibleLesson(row, project, scope) {
+  return row && (row.project === 'common' || row.project === project)
+    && (row.scope_level !== 'task' || row.task_scope === scope);
+}
+
+// Authority comes from the connection, never from the MCP arguments.
+export function learningHistory(ctx, { scope, id, before_revision, limit = 10 }, { controller = false } = {}) {
+  if (controller !== true) throw new Error('Learning history requires a controller connection.');
+  validateScope(scope);
+  const project = resolveScopeTarget(ctx.config, scope).projectId;
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid learning id.');
+  if (before_revision != null && (!Number.isSafeInteger(before_revision) || before_revision < 1)) {
+    throw new Error('Invalid before_revision.');
+  }
+  const pageSize = Math.min(50, Math.max(1, Math.trunc(limit) || 10));
+  const items = [];
+  let next = null;
+  const current = ctx.db.prepare('SELECT * FROM learnings WHERE id=?').get(id);
+  if (visibleLesson(current, project, scope)) {
+    const rows = rowsOf(ctx.db.prepare(`SELECT * FROM learning_history WHERE learning_id=?
+      AND (source_scope='' OR source_scope=?) AND revision<? ORDER BY revision DESC`),
+      id, scope, before_revision ?? Number.MAX_SAFE_INTEGER);
+    for (const version of rows) {
+      const item = JSON.parse(version.item);
+      if (!visibleLesson(item, project, scope)) continue;
+      if (items.length === pageSize) {
+        next = items.at(-1).revision;
+        break;
+      }
+      const { revision, source, source_scope } = version;
+      items.push({ revision, source, source_scope, item, ...JSON.parse(version.details) });
+    }
+  }
+  return { scope, id, count: items.length, items, next_before_revision: next };
+}
+
+// The caller supplies a verified launch identity. No file reads, original
+// drafts, decision notes or cross-task evidence are exposed to a worker.
+export function workerLesson(ctx, { id, scope }, worker) {
+  const denied = new Error('Lesson unavailable for this assignment.');
+  if (!worker?.worker_id || (scope !== undefined && scope !== worker.scope)
+      || !Number.isSafeInteger(id) || id < 1) throw denied;
+  const launch = ctx.db.prepare(`SELECT prompt_lessons FROM workers
+    WHERE worker_id=? AND scope=? AND status='running'`).get(worker.worker_id, worker.scope);
+  const refs = JSON.parse(launch?.prompt_lessons ?? '[]');
+  const ref = Array.isArray(refs) && refs.find(r => r.id === id);
+  if (!ref) throw denied;
+  const project = resolveScopeTarget(ctx.config, worker.scope).projectId;
+  const row = ctx.db.prepare("SELECT * FROM learnings WHERE id=? AND verified_status='verified' AND updated_at=?")
+    .get(id, ref.updated_at);
+  if (!visibleLesson(row, project, worker.scope)) throw denied;
+  const version = latestVersion(ctx.db, id);
+  if (!version || JSON.parse(version.item).updated_at !== ref.updated_at) throw denied;
+  const { pattern, role, scope_level, when_it_happens, good_example, bad_example, check_how, scope_limit, updated_at } = row;
+  const result = { scope: worker.scope, id, revision: version.revision, pattern, role, scope_level, when_it_happens,
+    good_example, bad_example, check_how, scope_limit, updated_at };
+  if (version.source_scope === worker.scope) {
+    const { rationale, evidence_quote } = JSON.parse(version.details);
+    Object.assign(result, { rationale, evidence_quote, evidence_path: row.evidence_path });
+  }
+  return result;
 }

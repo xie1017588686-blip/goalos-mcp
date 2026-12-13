@@ -89,6 +89,12 @@ export function discoverWorkspace(config) {
   return projects;
 }
 
+export function taskBriefFile(config, names) {
+  return matchLayoutFile(config, 'brief', names)
+    ?? names.find(name=>/^(任务书|brief)\.md$/i.test(name))
+    ?? names.find(name=>/^(任务书[-_]当前|brief[-_]current)\.md$/i.test(name));
+}
+
 export function findWorkspaceItem(config, keyword) {
   const query = String(keyword ?? '').trim().replace(/^(?:接班|接手)\s*/, '').toLowerCase();
   if (!query) throw new Error('A project or task name is required.');
@@ -107,7 +113,7 @@ export function findWorkspaceItem(config, keyword) {
   const files = Object.fromEntries(docs.map(n => [n, path.join(task.dir, n)]));
   const board = matchLayoutFile(config, 'board', docs);
   const processDoc = matchLayoutFile(config, 'process', docs);
-  const briefDoc = matchLayoutFile(config, 'brief', docs);
+  const briefDoc = taskBriefFile(config, docs);
   const tail = name => name ? fileText(securePath(roots, files[name]), 16384, 'tail').slice(-4000) : null;
   return {
     project: project.name,
