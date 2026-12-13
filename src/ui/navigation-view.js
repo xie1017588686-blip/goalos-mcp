@@ -92,6 +92,15 @@ export function appendNavigation(goal, item, { t, fold, source, preview }) {
     goal.append(plan);
   } else if (!held) field(goal,t('验收与待解','Criteria and gaps'),t('主控尚未登记，请核对任务书。','No assessment recorded. Check the task brief.'));
 
+  const exp=item.snapshot.experiments;
+  if(exp) {
+    const parts=[
+      [exp.retests,'待复测','retest'],[exp.stale,'证据变动','evidence changed'],
+      [exp.dependencies,'依据失效','dependency changed'],[exp.pending_reviews,'待复核','review'],
+      [exp.pending_results,'待结果','pending'],[exp.withdrawn,'已撤回','withdrawn'],
+    ].filter(([n])=>n).map(([n,cn,en])=>n+' '+t(cn,en));
+    field(goal,t('试验交接','Experiments'),parts.join(' · ')||t('暂无待办','No open items'),exp.open?'alert':'');
+  }
   if (feedback !== undefined) {
     const { total, open, stale, items = [] } = feedback ?? {};
     const count = total ? t('待处理 '+open+' 条 · 共 '+total+' 条',open+' open · '+total+' total')
@@ -101,7 +110,7 @@ export function appendNavigation(goal, item, { t, fold, source, preview }) {
     for (const [index,entry] of items.entries()) {
       const verdict = t(...(Object.hasOwn(verdicts,entry.verdict) ? verdicts[entry.verdict] : verdicts.open));
       const status = entry.stale ? t('依据已变 · 需重核','Evidence changed · recheck')
-        : entry.verdict === 'resolved' ? t('主控记录 · 已复验通过','Controller reports retest passed') : verdict;
+        : entry.revisit_due ? t('重看条件已满足','Ready to revisit') : entry.verdict === 'resolved' ? t('主控记录 · 已复验通过','Controller reports retest passed') : verdict;
       const row = fold('feedback-'+(entry.id ?? index),'sw-more sw-feedback',false);
       const head = make('summary','sw-summary');
       head.append(make('span','sw-note-label',status),make('span','sw-note-copy',entry.observation));

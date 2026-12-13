@@ -1,4 +1,5 @@
-import { experimentCounts, experimentLog, appendExperiment } from './experiments.mjs';
+import { afterCommit } from './recovery.mjs';
+import { experimentState, checkDependencies, experimentCounts, experimentLog, appendExperiment } from './experiments.mjs';
 import { verifyTrialMaterial } from './trial.mjs';
 import { appendFeedback, feedbackSummary, readThreads } from './feedback.mjs';
 import { createHash } from 'node:crypto';
@@ -178,12 +179,13 @@ function fileMark(item,document) {
 function changes(item) {
   return hash(JSON.stringify(Object.keys(item.files).sort().map(n=>fileMark(item,n))));
 }
-function checkedStatement(ctx,item,current) {
+function checkedStatement(ctx,item,current,states) {
   const last=latest(ctx,item.scope);
   if (!last) return null;
   const {stamp,...record}=last;
   let stale=true;
   try {
+    if(last.depends_on?.length) checkDependencies(last.depends_on,states??taskExperiments(ctx,item));
     stale=(last.state==='done' && onHold(ctx,item)) || last.version!==(current.version??null) || last.delivery_status!==current.status || stamp!==changes(item)
       || last.evidence.some(e=>hash(original(ctx,item,e.document,true))!==e.sha256);
   } catch { /* Missing or renamed inputs need rechecking. */ }
@@ -209,6 +211,32 @@ function checkCitation(ctx,item) {
     return {document,anchor:quote,sha256:digest};
   };
 }
+function taskExperiments(ctx,item) {
+  // Resolve each distinct original at most once per projection.
+  const digests=new Map();
+  return experimentState(ctx.db,item.scope,c=>{
+    if(!digests.has(c.document)) {
+      try { digests.set(c.document,hash(original(ctx,item,c.document,true))); }
+      catch { digests.set(c.document,null); }
+    }
+    if(digests.get(c.document)!==c.sha256) throw Error('Original changed');
+  });
+}
+export function scopedExperiments(ctx,scope) {
+  return taskExperiments(ctx,task(ctx,scope));
+}
+export function experimentAttention(ctx,item) {
+  const {scope}=item;
+  const states=taskExperiments(ctx,item);
+  const summary=experimentCounts(ctx.db,scope,null,states).experiments;
+  const feedback=feedbackSummary(ctx.db,scope,()=>feedbackState(ctx,item,readCurrent(ctx,{scope},item)));
+  const decision=latest(ctx,scope);
+  const needsReview=decision?.depends_on?.some(id=>states.get(id)?.status!=='retained');
+  const recheck=(summary?.open??0) + (needsReview?1:0) + (feedback?feedback.open-feedback.deferred:0);
+  const reason=needsReview?'dependency':summary?.items[0]?.status??'feedback';
+  return recheck?{recheck,recheck_reason:reason}:{recheck:0};
+}
+
 function feedbackState(ctx,item,current) {
   const marks=new Map();
   function digest(name) {
@@ -240,10 +268,11 @@ export function feedbackRead(ctx,args) {
 }
 export function recordFeedback(ctx,args,trial) {
   // The third argument is reserved for a host call, never passed by the MCP adapter.
-  return appendFeedback(ctx.db,args,()=>{
+  const result=appendFeedback(ctx.db,args,()=>{
     const item=requireLead(ctx,args.scope,args.controller_id);
     return feedbackState(ctx,item,readCurrent(ctx,args,item));
   },trial);
+  return afterCommit(ctx,args.scope,result);
 }
 
 // The controller's judgement is separate from the program's evidence. Recording it
@@ -266,13 +295,14 @@ export function recordDecision(ctx,args) {
   try {
     ctx.db.exec('CREATE TABLE IF NOT EXISTS task_decisions(scope TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(scope,revision))');
     const live=requireLead(ctx,scope,controller_id);
+    if(args.depends_on!==undefined) record.depends_on=checkDependencies(args.depends_on,taskExperiments(ctx,live));
     const delivery=readCurrent(ctx,{scope},live);
     if (delivery.status!==current.status || delivery.version!==current.version || (state==='done' && onHold(ctx,live))) throw new Error('Delivery changed during assessment.');
     if ((latest(ctx,scope)?.revision??0)!==expected_revision || changes(live)!==stamp) throw new Error('Assessment or evidence changed. Recheck handoff.');
     ctx.db.prepare('INSERT INTO task_decisions(scope,revision,body) VALUES(?,?,?)').run(scope,revision,JSON.stringify({...record,stamp}));
     ctx.db.exec('COMMIT');
   } catch(e) { ctx.db.exec('ROLLBACK'); throw e; }
-  return {scope,...record};
+  return afterCommit(ctx,scope,{scope,...record});
 }
 export function decisionHistory(ctx,{scope,before_revision=Number.MAX_SAFE_INTEGER,limit=5}) {
   task(ctx,scope); integer(before_revision,1,Number.MAX_SAFE_INTEGER); integer(limit,1,20);
@@ -310,13 +340,14 @@ export function taskSnapshot(ctx,item,{compact=false}={}) {
   if (!diskScope(scope)) throw new Error('Expected a disk task.');
   const c=item.continuity??taskContinuity(item,controllerClaims(ctx,item).flatMap(x=>[x.id,x.name,x.engine]));
   const current=readCurrent(ctx,{scope},item);
-  const statement=checkedStatement(ctx,item,current);
+  const states=taskExperiments(ctx,item);
+  const statement=checkedStatement(ctx,item,current,states);
   const worker_inputs=compact?[]:ctx.db.prepare('SELECT worker_id,name,prompt_lessons FROM workers WHERE scope=? ORDER BY started_at DESC,rowid DESC LIMIT 30').all(scope)
     .map(({worker_id,name,prompt_lessons})=>({worker_id,name,lessons:prompt_lessons===null?null:JSON.parse(prompt_lessons)}));
   const active=ctx.db.prepare("SELECT count(*) AS n FROM workers WHERE scope=? AND status IN ('queued','running')").get(scope).n;
   const feedback=feedbackSummary(ctx.db,scope,()=>feedbackState(ctx,item,current));
   const paused=!!(c.hold || item.lifecycle?.waiting || ['blocked','archived'].includes(item.lifecycle?.state));
-  return {...experimentCounts(ctx.db,scope),scope,current,statement,active,worker_inputs,feedback,paused,goal:c.goal??c.brief??null,assignment:c.dispatch??c.assignment??null,
+  return {...experimentCounts(ctx.db,scope,null,states),scope,current,statement,active,worker_inputs,feedback,paused,goal:c.goal??c.brief??null,assignment:c.dispatch??c.assignment??null,
     checkpoint:c.hold??c.checkpoint??null,pending:c.pending??[],decisions:c.decisions??[],criteria:c.criteria??null,
     gaps:c.gaps??[],partial:!!c.partial};
 }
@@ -330,7 +361,8 @@ export function openDecisionEvidence(ctx,{scope,document,sha256,offset}) {
 }
 
 export function recordExperiment(ctx,args) {
-  return appendExperiment(ctx.db,args,()=>checkCitation(ctx,requireLead(ctx,args.scope,args.controller_id)));
+  const result=appendExperiment(ctx.db,args,()=>checkCitation(ctx,requireLead(ctx,args.scope,args.controller_id)));
+  return afterCommit(ctx,args.scope,result);
 }
 export function readExperiment(ctx,args) {
   return experimentLog(ctx.db,args,checkCitation(ctx,requireLead(ctx,args.scope,args.controller_id)));

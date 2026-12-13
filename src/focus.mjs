@@ -42,7 +42,7 @@ export function focusPage(item) {
     documents:{brief:item.brief_file,board:item.board_file,process:item.process_file},
     ...notes,...(c.other_records && {other_records:c.other_records}),
     lifecycle:lifecycle && {state:lifecycle.state,note:clip(lifecycle.note),waiting:lifecycle.waiting,waiting_on:lifecycle.waiting_on},
-    paused,needs_recheck:!!(statement?.stale || revisit || current.status==='needs_review'),
+    paused,needs_recheck:!!(item.snapshot.experiments?.open || statement?.stale || revisit || current.status==='needs_review'),
     current:{status:current.status,reason:current.reason,...(current.status==='current' &&
       {version:current.version,files:current.files.length})},
     ...(item.snapshot.experiments && {experiments:item.snapshot.experiments}),assessment:last,feedback:head,active_workers:active,

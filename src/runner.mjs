@@ -1,3 +1,4 @@
+import { afterCommit } from './recovery.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
@@ -312,6 +313,7 @@ function finalizeWorker(ctx, job, exitCode, errMsg) {
     ).run(status, exitCode, errMsg, endedAt, workerId);
     if (!updated.changes) return false;
 
+    if(diskScope(scope)) afterCommit({db,config:ctx.config},scope,{});
     const tail = diskScope(scope) ? '' : readTailLines(logPath, 6).filter(line => line.trim() && !line.startsWith('[goalos-mcp]')).join(' | ').slice(0, 260);
     const summary = ctx.config.lang === 'en'
       ? `Worker "${name}" (${workerId}) ${exitCode === 0 && diskScope(scope) ? 'process exited' : status} with exit code ${exitCode}. Log: ${logPath}${tail ? ` | Recent output: ${tail}` : ''}`

@@ -1,3 +1,4 @@
+import {collectLearningOverview} from '../src/ui/learning-api.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -203,4 +204,136 @@ test('experiments survive handoff, pin original evidence and reject reuse even u
   assert.equal(claim('next').experiments.pending_results,1);
   assert.throws(()=>call('experiment_read',{}));
   assert.equal(call('experiment_read',{controller_id:'next'}).items.length,7);
+});
+
+import { lesson } from './fixtures.mjs';
+import { recordLearning, queryLearning, selectInjectedLearnings } from '../src/learning.mjs';
+import { atelierData } from '../src/ui/atelier/data.mjs';
+import { readdirSync,renameSync,rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { backup,recover,offlineRead } from '../src/recovery.mjs';
+
+function lab(t){
+  const f=task(t);
+  const {ctx,claim,cite,scope,source}=f;
+  let controller_id='first';
+  claim(controller_id);
+  const send=args=>getToolCatalog(true).find(it=>it.name==='experiment_record').run(ctx,
+    {scope,controller_id,why:'evidence',evidence:cite('brief.md','Confirm'),...args});
+  function plan(id,extra={}){
+    const file=id+'.txt';
+    writeFileSync(join(source,file),'case '+id);
+    return send({id,phase:'plan',question:'Test '+id,choice:'B',expected:'OK',disprove:'miss',
+      exposure:'holdout',evidence:cite('materials/'+file,'case'),...extra});
+  }
+  function finish(id,decision='retain'){
+    send({id,phase:'result',actual:'found',verdict:'supported'});
+    return send({id,phase:'review',decision,limits:'here',counterexample:'elsewhere'});
+  }
+  return {...f,send,plan,finish,take:id=>claim(controller_id=id)};
+}
+
+test('retest stays visible until replacement, abandoned retry reopens it, studio mirrors handoff',t=>{
+  const {ctx,scope,plan,finish,take,send}=lab(t);
+  const count=()=>atelierData(ctx,true).snapshot().projects.flatMap(p=>p.tasks).find(k=>k.scope===scope).recheck;
+  plan('first');finish('first','retest');
+  const view=take('successor');
+  assert.equal(view.needs_recheck,true);
+  assert.deepEqual(view.experiments.items,[{id:'first',status:'retest'}]);
+  assert.equal(count(),1);
+  plan('second',{retest_of:'first'});
+  assert.throws(()=>plan('racing',{retest_of:'first'}));
+  send({phase:'withdraw',id:'second'});
+  assert.equal(take('third').experiments.retests,1);
+  plan('last',{retest_of:'first'});finish('last');
+  assert.equal(count(),0);
+  assert.equal(take('final').experiments.open,0);
+});
+test('changed evidence surfaces after takeover, blocks derived decisions and worker recommendations',t=>{
+  const {ctx,scope,source,plan,finish,take,cite,send}=lab(t);
+  plan('root');finish('root');
+  plan('derived',{depends_on:['root']});finish('derived');
+  plan('other');finish('other');
+  const input={scope,controller_id:'first',depends_on:['derived']};
+  recordDecision(ctx,{...input,state:'working',expected_revision:0,goal:'g',acceptance:'a',remaining:'r',next_action:'next',evidence:cite()});
+  recordLearning(ctx,{...input,...lesson,verified_status:'verified',scope_level:'task'});
+  const suggestions=()=>selectInjectedLearnings(ctx,{scope,role:'executor',text:lesson.pattern,limit:3});
+  assert.equal(suggestions().length,1);
+  writeFileSync(join(source,'root.txt'),'Different evidence');
+  const h=take('new');
+  assert.equal(h.experiments.stale,1);
+  assert.equal(h.experiments.dependencies,1);
+  assert.equal(h.experiments.open,2);
+  assert.equal(h.needs_recheck,true);
+  assert.equal(h.assessment.stale,true);
+  assert.equal(suggestions().length,0);
+  assert.equal(queryLearning(ctx,{scope}).items[0].needs_recheck,true);
+  assert.equal(collectLearningOverview(ctx,{scope,filter:'verified'}).page.total,0);
+  assert.equal(collectLearningOverview(ctx,{scope,filter:'unverified'}).unverified[0].needs_recheck,true);
+  writeFileSync(join(source,'root.txt'),'case root');
+  assert.equal(suggestions().length,1);
+  send({phase:'withdraw',id:'root'});
+  assert.equal(suggestions().length,0);
+  const later=take('again');
+  assert.equal(later.experiments.withdrawn,1);
+  assert.equal(later.experiments.dependencies,1);
+  assert.equal(later.experiments.open,1);
+  assert.throws(()=>plan('bad',{depends_on:['root']}));
+  assert.throws(()=>send({phase:'withdraw',id:'root'}));
+});
+
+test('database offline: recover private copy to an empty location and read task without MCP',t=>{
+  const {ctx,root,scope,plan,finish,closeContext,configPath}=lab(t);
+  plan('one');finish('one','retest');
+  const {config}=ctx;
+  const command=(op,...args)=>spawnSync(process.execPath,['--experimental-sqlite',fileURLToPath(new URL('../bin/goalos-recovery.mjs',import.meta.url)),op,...args],{encoding:'utf8'});
+  const cp=command('checkpoint',configPath,scope);
+  assert.equal(cp.status,0,cp.stderr);
+  const folder=join(root,'backup'),to=join(root,'offline');
+  const {sha256}=backup(config,folder);
+  closeContext();
+  renameSync(join(root,'runtime','state'),join(root,'disconnected'));
+  const result=command('read',configPath,scope);
+  assert.equal(result.status,0,result.stderr);
+  const data=JSON.parse(result.stdout).data??JSON.parse(result.stdout);
+  assert.equal(data.experiments.at(-1).decision,'retest');
+  assert.ok(!readdirSync(join(root,'runtime')).includes('state'));
+  assert.throws(()=>recover(folder,to,'0'.repeat(64)));
+  recover(folder,to,sha256);
+  assert.throws(()=>recover(folder,to,sha256));
+  const db=new DatabaseSync(join(to,'recovered.sqlite'),{readOnly:true});
+  try{assert.equal(db.prepare('select count(*) n from experiment_events').get().n,3);} finally {db.close();}
+  const dir=join(root,'runtime','continuity');
+  writeFileSync(join(dir,readdirSync(dir)[0]),'{}');
+  assert.throws(()=>offlineRead(config,scope));
+});
+
+test('a failed secondary export never replays the committed action',t=>{
+  const {ctx,root,plan}=lab(t);
+  const dest=join(root,'runtime','continuity');
+  rmSync(dest,{recursive:true,force:true});
+  writeFileSync(dest,'occupied');
+  const record=plan('safe');
+  assert.match(record.recovery_warning,/Committed/);
+  assert.equal(ctx.db.prepare('select count(*) n from experiment_events').get().n,1);
+});
+
+test('deferred feedback resurfaces only on a new resource success or an elapsed timer',t=>{
+  const {ctx,scope,cite,take}=lab(t);
+  const run=args=>getToolCatalog(true).find(x=>x.name==='resource_update').run(ctx,{scope,controller_id:'first',...args});
+  const {id}=run({action:'register',name:'test',operation:'compute',method:'local',category:'compute'});
+  const report=outcome=>run({id,action:'report',outcome,evidence:'local observation'});
+  report('worked');
+  const input={scope,controller_id:'first',observation:'Needs renderer',expected_revision:0,verdict:'deferred',reason:'later',evidence:cite()};
+  recordFeedback(ctx,{...input,revisit_resource:id});
+  const page=()=>readHandoff(ctx,{scope,view:'focus'});
+  assert.equal(page().feedback.deferred,1);
+  report('failed');
+  assert.equal(page().feedback.deferred,1);
+  report('worked');
+  assert.equal(page().feedback.deferred,0);
+  assert.equal(page().feedback.items[0].revisit_due,true);
+  assert.throws(()=>recordFeedback(ctx,{...input,revisit_at:'2026-12-10'}));
+  recordFeedback(ctx,{...input,revisit_at:'2000-03-01T00:00:00Z'});
+  assert.equal(take('next').feedback.items.filter(e=>e.revisit_due).length,2);
 });

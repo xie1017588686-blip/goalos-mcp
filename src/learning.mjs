@@ -1,3 +1,5 @@
+import { scopedExperiments, requireLead } from './navigation.mjs';
+import { checkDependencies } from './experiments.mjs';
 import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -36,10 +38,15 @@ function isKnownProject(config, projectId) {
 export function writeLearningSnapshot(ctx, project) {
   ensureRuntimeLayout(ctx.config);
   const rows = ctx.db.prepare(
-    `SELECT project, scope_level, task_scope, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
+    `SELECT id, project, scope_level, task_scope, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
      FROM learnings WHERE project = ? ORDER BY updated_at DESC`
   ).all(project);
 
+  const usable=lessonCheck(ctx);
+  for(const row of rows) {
+    if(!usable(row.id)){row.needs_recheck=true;if(row.verified_status==='verified')row.verified_status='unverified';}
+    delete row.id;
+  }
   const target = path.join(ctx.config.runtimeRoot, 'learning', `${project}.json`);
   const tmp = `${target}.${randomUUID()}.tmp`;
   try {
@@ -93,13 +100,51 @@ function saveVersion(db, item, source, scope, details) {
     VALUES (?,?,?,?,?)`).run(item.id, source, scope || '', JSON.stringify(item), JSON.stringify(details));
 }
 
+// A dependency applies to the lesson identity across edits. Only an explicit
+// rebind to reviewed replacement evidence may clear a dependency warning.
+function bindLesson(ctx,row,input) {
+  if(input.depends_on===undefined) return;
+  const {scope,controller_id,depends_on}=input;
+  requireLead(ctx,scope,controller_id);
+  if(!depends_on?.length) throw Error('Supply a retained source');
+  checkDependencies(depends_on,scopedExperiments(ctx,scope));
+  ctx.db.exec('CREATE TABLE IF NOT EXISTS lesson_dependencies(lesson INTEGER PRIMARY KEY REFERENCES learnings(id) ON DELETE CASCADE,scope TEXT NOT NULL,refs TEXT NOT NULL)');
+  const result=ctx.db.prepare(`INSERT INTO lesson_dependencies VALUES(?,?,?)
+    ON CONFLICT(lesson) DO UPDATE SET refs=excluded.refs WHERE scope=excluded.scope`)
+    .run(row.id,scope,JSON.stringify(depends_on));
+  if(!result.changes) throw Error('Rebind in the original task');
+}
+
+function lessonCheck(ctx) {
+  if(!ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE name='lesson_dependencies'").get()) return ()=>true;
+  const byId=new Map(ctx.db.prepare("SELECT * FROM lesson_dependencies").all().map(row=>[row.lesson,row]));
+  const cache=new Map();
+  return id=>{
+    const ref=byId.get(id);
+    if(!ref) return true;
+    try {
+      if(!cache.has(ref.scope)) cache.set(ref.scope,scopedExperiments(ctx,ref.scope));
+      checkDependencies(JSON.parse(ref.refs),cache.get(ref.scope));
+      return true;
+    } catch {return false;}
+  };
+}
+
+export function recheckLessonIds(ctx) {
+  const usable=lessonCheck(ctx);
+  if(!ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE name='lesson_dependencies'").get()) return [];
+  return ctx.db.prepare("SELECT lesson FROM lesson_dependencies").all().map(r=>r.lesson).filter(id=>!usable(id));
+}
+
 export function recordLearning(ctx, input, review) {
   const row = changeLearning(ctx.db, () => {
     const saved = upsertLearning(ctx, input);
+    bindLesson(ctx,saved,input);
     const details = {
       rationale: typeof input.rationale === 'string' ? input.rationale : '',
       evidence_quote: typeof input.evidence_quote === 'string' ? input.evidence_quote : '',
     };
+    if(input.depends_on) details.depends_on=input.depends_on;
     if (review) {
       const { candidate, note, decidedAt } = review;
       const decision = ctx.db.prepare(`UPDATE learning_candidates SET status='approved',
@@ -301,14 +346,16 @@ function readLessons(ctx, {
   }
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const usable=lessonCheck(ctx);
   const columns = include_meta
     ? 'id, project, project_name, scope_level, task_scope, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at'
-    : 'project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at';
+    : 'id, project, role, pattern, when_it_happens, bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at';
 
   // Apply scope and approval before ranking. A popular unrelated row must not
   // evict a relevant candidate before its trigger has even been examined.
   if (candidates) {
-    return rowsOf(ctx.db.prepare(`SELECT ${columns} FROM learnings ${where}`), ...params);
+    const rows=rowsOf(ctx.db.prepare(`SELECT ${columns} FROM learnings ${where}`), ...params);
+    return (function*(){for(const row of rows) if(usable(row.id)) yield row;})();
   }
   const items = ctx.db.prepare(
     `SELECT ${columns}
@@ -317,7 +364,14 @@ function readLessons(ctx, {
        CASE scope_level WHEN 'task' THEN 0 WHEN 'project' THEN 1 ELSE 2 END,
        hit_count DESC, updated_at DESC
      LIMIT ?`
-  ).all(...params, safeLimit);
+  ).all(...params, safeLimit).map(row=>{
+    if(!usable(row.id)) {
+      row.needs_recheck=true;
+      if(row.verified_status==='verified') row.verified_status='unverified';
+    }
+    if(!include_meta) delete row.id;
+    return row;
+  }).filter(row=>!verified_only||row.verified_status==='verified');
 
   return {
     project: targetProject,
@@ -344,6 +398,7 @@ function updateEntry(ctx, { id, verified_status, scope_level, scope }) {
   if (!Number.isInteger(numericId) || numericId <= 0) throw new Error('Invalid learning id.');
   const existing = ctx.db.prepare('SELECT * FROM learnings WHERE id = ?').get(numericId);
   if (!existing) throw new Error(`Learning #${numericId} not found.`);
+  if(verified_status==='verified'&&!lessonCheck(ctx)(numericId)) throw Error('Recheck the source experiment before approval');
 
   const nextStatus = verified_status ?? existing.verified_status;
   if (!VALID_STATUS.has(nextStatus)) throw new Error(`Invalid verified_status "${nextStatus}".`);
@@ -446,7 +501,7 @@ export function workerLesson(ctx, { id, scope }, worker) {
   const project = resolveScopeTarget(ctx.config, worker.scope).projectId;
   const row = ctx.db.prepare("SELECT * FROM learnings WHERE id=? AND verified_status='verified' AND updated_at=?")
     .get(id, ref.updated_at);
-  if (!visibleLesson(row, project, worker.scope)) throw denied;
+  if (!visibleLesson(row, project, worker.scope)||!lessonCheck(ctx)(id)) throw denied;
   const version = latestVersion(ctx.db, id);
   if (!version || JSON.parse(version.item).updated_at !== ref.updated_at) throw denied;
   const { pattern, role, scope_level, when_it_happens, good_example, bad_example, check_how, scope_limit, updated_at } = row;

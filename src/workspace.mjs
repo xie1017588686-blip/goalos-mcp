@@ -98,8 +98,6 @@ export function taskBriefFile(config, names) {
 export function findWorkspaceItem(config, keyword) {
   const query = String(keyword ?? '').trim().replace(/^(?:接班|接手)\s*/, '').toLowerCase();
   if (!query) throw new Error('A project or task name is required.');
-  const roots = workspaceRoots(config);
-  const hiddenSet = new Set(config.layout?.ignoreDirs ?? DEFAULT_LAYOUT.ignoreDirs);
   const items = discoverWorkspace(config).flatMap(p => [
     { name: p.name, project: p },
     ...p.tasks.map(task => ({ name: task.name, project: p, task })),
@@ -109,6 +107,13 @@ export function findWorkspaceItem(config, keyword) {
   if (found.length !== 1) return { matches: found.map(i => ({ project: i.project.name, name: i.name, scope: i.task?.scope })) };
   const { project, task } = found[0];
   if (!task) return { project: project.name, project_id: project.projectId, dir: project.dir, readme: project.readme, tasks: project.tasks };
+  return discoveredTask(config, project, task);
+}
+
+// For host callers that already hold a fresh discovery result.
+export function discoveredTask(config, project, task) {
+  const roots = workspaceRoots(config);
+  const hiddenSet = new Set(config.layout?.ignoreDirs ?? DEFAULT_LAYOUT.ignoreDirs);
   const docs = entries(roots, task.dir, hiddenSet).filter(e => e.isFile() && /\.md$/i.test(e.name)).map(e => e.name);
   const files = Object.fromEntries(docs.map(n => [n, path.join(task.dir, n)]));
   const board = matchLayoutFile(config, 'board', docs);

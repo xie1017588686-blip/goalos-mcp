@@ -1,3 +1,4 @@
+import { afterCommit } from './recovery.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -190,6 +191,8 @@ export function reserveSubmission(ctx, { submissionId, workerId, board, createdA
 export function confirmSubmission(ctx, submissionId) {
   ctx.db.prepare(`UPDATE worker_returns SET delivery_state='pending'
     WHERE submission_id=? AND delivery_state='board_write_unknown'`).run(submissionId);
+  const row=ctx.db.prepare('SELECT scope FROM worker_returns JOIN workers USING(worker_id) WHERE submission_id=?').get(submissionId);
+  if(row&&!ctx.db.isTransaction) afterCommit(ctx,row.scope,{});
 }
 
 const SELECT_RETURNS = `SELECT r.*, w.scope, w.name AS worker_name, b.controller_id AS origin_controller_id,
@@ -239,7 +242,7 @@ export function receiveWorkerReturn(ctx, { scope, submission_id }) {
   if (!receipt || receipt.delivery_state === 'board_write_unknown') throw new Error('No confirmed submission in this scope.');
   ctx.db.prepare(`UPDATE worker_returns SET received_at=?, received_by=?
     WHERE submission_id=? AND received_at IS NULL`).run(new Date().toISOString(), controller.controller_id, submission_id);
-  return workerReturnReceipts(ctx, { scope, submission_id })[0];
+  return afterCommit(ctx,scope,workerReturnReceipts(ctx, { scope, submission_id })[0]);
 }
 
 export async function deliverWorkerReturns(ctx, { workerId, scope, submissionId, retry = false, transport }, hasOriginal) {
