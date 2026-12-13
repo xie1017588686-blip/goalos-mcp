@@ -24,12 +24,19 @@ const STATIC = {
   '/task-overview.css': ['task-overview.css', 'text/css'],
 };
 
+const STUDIO = {
+  '/studio':['atelier/home.html','text/html'],
+  '/atelier/home.css':['atelier/home.css','text/css'],
+  '/atelier/home.js':['atelier/home.js','text/javascript'],
+  ...Object.fromEntries(['day','night','empty-day','empty-night','paper'].map(name=>['/atelier/'+name+'.webp',['atelier/'+name+'.webp','image/webp']])),
+};
+
 export function loadAssets(config, csrfToken) {
-  return Object.fromEntries(Object.entries(STATIC).map(([route, [file, type]]) => {
+  return Object.fromEntries(Object.entries(config.workspaceView ? {...STATIC,...STUDIO} : STATIC).map(([route, [file, type]]) => {
     const asset = route === '/' && config.workspaceView ? 'workspace.html' : file;
     let source = readFileSync(new URL(asset, import.meta.url), type.startsWith('image/') ? undefined : 'utf8');
-    if (route === '/' && config.lang === 'en') source = source.replace('lang="zh-CN"', 'lang="en"');
-    return [route, { type, source: route === '/' ? source.replace('</head>',
+    if (type === 'text/html' && config.lang === 'en') source = source.replace('lang="zh-CN"', 'lang="en"');
+    return [route, { type, source: type === 'text/html' ? source.replace('</head>',
       `  <meta name="goalos-token" content="${csrfToken}">\n</head>`) : source }];
   }));
 }

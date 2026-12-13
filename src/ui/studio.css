@@ -333,3 +333,6 @@ body.rail-hidden #sidebar{display:none}
   .lrn-inline-select{flex-wrap:wrap}
 }
 @media(prefers-reduced-motion:reduce){.workbench *{animation:none!important;transition:none!important}}
+#sidebar a.brand{text-decoration:none}
+#sidebar a.brand:after{content:"工作室 ↗";font-size:11px;letter-spacing:0;color:var(--indigo);margin-left:auto}
+:lang(en) #sidebar a.brand:after{content:"Studio ↗"}

@@ -186,7 +186,8 @@ export function handleLearningWrite(ctx, pathname, body) {
         project: body.project,
         task: body.task,
         goal: body.goal,
-        authorize: body.authorize === true,
+        authorize: body.newProject !== true && body.authorize === true,
+        newProject: body.newProject === true,
       });
     }
     const res = initWorkspace({
