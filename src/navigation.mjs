@@ -1,3 +1,4 @@
+import { experimentCounts, experimentLog, appendExperiment } from './experiments.mjs';
 import { verifyTrialMaterial } from './trial.mjs';
 import { appendFeedback, feedbackSummary, readThreads } from './feedback.mjs';
 import { createHash } from 'node:crypto';
@@ -315,7 +316,7 @@ export function taskSnapshot(ctx,item,{compact=false}={}) {
   const active=ctx.db.prepare("SELECT count(*) AS n FROM workers WHERE scope=? AND status IN ('queued','running')").get(scope).n;
   const feedback=feedbackSummary(ctx.db,scope,()=>feedbackState(ctx,item,current));
   const paused=!!(c.hold || item.lifecycle?.waiting || ['blocked','archived'].includes(item.lifecycle?.state));
-  return {scope,current,statement,active,worker_inputs,feedback,paused,goal:c.goal??c.brief??null,assignment:c.dispatch??c.assignment??null,
+  return {...experimentCounts(ctx.db,scope),scope,current,statement,active,worker_inputs,feedback,paused,goal:c.goal??c.brief??null,assignment:c.dispatch??c.assignment??null,
     checkpoint:c.hold??c.checkpoint??null,pending:c.pending??[],decisions:c.decisions??[],criteria:c.criteria??null,
     gaps:c.gaps??[],partial:!!c.partial};
 }
@@ -326,4 +327,11 @@ export function openDecisionEvidence(ctx,{scope,document,sha256,offset}) {
   const latestAssessment=latest(ctx,scope);
   if(!latestAssessment?.evidence.some(e=>e.document===document && e.sha256===sha256)) throw new Error('Unknown citation.');
   return {...readSource(ctx,{scope,document,sha256,offset,limit:16000},{controller:true}),version:'source'};
+}
+
+export function recordExperiment(ctx,args) {
+  return appendExperiment(ctx.db,args,()=>checkCitation(ctx,requireLead(ctx,args.scope,args.controller_id)));
+}
+export function readExperiment(ctx,args) {
+  return experimentLog(ctx.db,args,checkCitation(ctx,requireLead(ctx,args.scope,args.controller_id)));
 }
