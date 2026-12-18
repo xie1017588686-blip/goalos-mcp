@@ -6,6 +6,7 @@
         "--experimental-sqlite",
         "./bin/goalos-mcp.mjs",
         "--controller",
+        "--focus",
         "--ui",
         "--port",
         "0"

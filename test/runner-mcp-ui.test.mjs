@@ -11,12 +11,13 @@ import { stageCleanup } from '../src/cleanup.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { claimController, parkHandoff } from '../src/handoff.mjs';
 import { dispatchWorker, getWorkerStatus, stopWorker } from '../src/runner.mjs';
+import { resolveRoleSkills } from '../src/skills.mjs';
 import { createUiServer } from '../src/ui.mjs';
 import { createFixture, lesson, scope } from './fixtures.mjs';
 
 const cliPath = fileURLToPath(new URL('../bin/goalos-mcp.mjs', import.meta.url));
-const readTools = ['handoff', 'workbench_url', 'board_read', 'return_receipts', 'board_wait', 'worker_status', 'learning_query', 'cleanup_scan'];
-const writeTools = ['claim_controller', 'park', 'board_post', 'return_action', 'record_progress', 'dispatch_worker', 'learning_record', 'learning_trigger', 'learning_review', 'workspace_init', 'task_state', 'cleanup_stage'];
+const readTools = ['resource_read','workspace_map','source_read','skill_read','delivery_read','decision_history', 'handoff', 'workbench_url', 'board_read', 'return_receipts', 'board_wait', 'worker_status', 'learning_query', 'cleanup_temp_status', 'cleanup_scan'];
+const writeTools = ['experiment_record','resource_update','feedback_record', 'learning_snapshot', 'record_decision','delivery_update', 'claim_controller', 'park', 'board_post', 'return_action', 'record_progress', 'dispatch_worker', 'learning_record', 'learning_trigger', 'learning_review', 'workspace_init', 'task_state', 'cleanup_temp_register', 'cleanup_stage'];
 
 function nodeEngine(script, ...args) {
   return { command: process.execPath, argsPrefix: [script, ...args] };
@@ -167,11 +168,12 @@ test('workers sharing a gpu_lock execute serially and leave ordered receipts', a
   const timeline = path.join(fixture.projectRoot, 'timeline.txt');
   const release = path.join(fixture.projectRoot, 'release-first');
   writeFileSync(path.join(fixture.projectRoot, 'locked.mjs'), [
-    "import { appendFileSync, existsSync } from 'node:fs';",
+    "import { appendFileSync, existsSync, writeFileSync } from 'node:fs';",
     "import { setTimeout as delay } from 'node:timers/promises';",
     'const name = process.argv[2];',
     "appendFileSync('timeline.txt', name + ':start\\n');",
     "if (name === 'first') {",
+    "  writeFileSync('first-started', '');",
     '  const deadline = Date.now() + 5000;',
     "  while (!existsSync('release-first')) {",
     "    if (Date.now() >= deadline) throw new Error('fixture release timed out');",
@@ -189,7 +191,7 @@ test('workers sharing a gpu_lock execute serially and leave ordered receipts', a
   try {
     second = dispatchWorker(ctx, { ...job, name: 'second', engine: 'second' });
     const deadline = Date.now() + 4000;
-    while (!existsSync(timeline) && Date.now() < deadline) await delay(20);
+    while (!existsSync(path.join(fixture.projectRoot, 'first-started')) && Date.now() < deadline) await delay(20);
     markersWhileHeld = existsSync(timeline) ? readFileSync(timeline, 'utf8').trim() : '';
     statusWhileHeld = [workerStatus(ctx, first).status, workerStatus(ctx, second).status];
   } finally {
@@ -212,9 +214,11 @@ test('stopping a queued worker removes it and stopping the holder terminates it 
   } });
   const ctx = fixture.openContext();
   const marker = path.join(fixture.projectRoot, 'running.txt');
-  writeFileSync(path.join(fixture.projectRoot, 'stop.mjs'), `import { writeFileSync } from 'node:fs';
+  // A newly created file may still be empty. Publish only a complete PID.
+  writeFileSync(path.join(fixture.projectRoot, 'stop.mjs'), `import { renameSync, writeFileSync } from 'node:fs';
 if (process.argv[2] === 'hold') {
-  writeFileSync('running.txt', String(process.pid));
+  writeFileSync('running.tmp', String(process.pid));
+  renameSync('running.tmp', 'running.txt');
   setTimeout(() => { throw new Error('Worker should have been stopped'); }, 5000);
 } else console.log('next worker finished');
 `);
@@ -254,9 +258,10 @@ test('Windows command wrappers terminate as a tree or report a denied taskkill',
   const ready = path.join(fixture.projectRoot, 'wrapped.pid');
   const release = path.join(fixture.projectRoot, 'release-wrapper');
   writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "%~dp0wrapped.mjs"\r\n`);
-  writeFileSync(childScript, `import { existsSync, writeFileSync } from 'node:fs';
+  writeFileSync(childScript, `import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-writeFileSync('wrapped.pid', String(process.pid));
+writeFileSync('wrapped.tmp', String(process.pid));
+renameSync('wrapped.tmp', 'wrapped.pid');
 const deadline = Date.now() + 5000;
 while (!existsSync('release-wrapper') && Date.now() < deadline) await delay(20);
 `);
@@ -272,6 +277,7 @@ while (!existsSync('release-wrapper') && Date.now() < deadline) await delay(20);
     while (!existsSync(ready) && Date.now() < deadline) await delay(20);
     assert.equal(existsSync(ready), true);
     const pid = Number(readFileSync(ready, 'utf8'));
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
     assert.notEqual(pid, child.pid);
     let result;
     try { result = await stopWorker(ctx, worker); }
@@ -327,6 +333,45 @@ function toolData(result) {
   return JSON.parse(result.content[0].text);
 }
 
+test('controller guidance is available before a task exists and survives a handoff without claiming work', t => {
+  const fixture = createFixture(t);
+  const init = { method: 'initialize' };
+  const [started, snapshot] = runStdio(fixture, ['--controller'], [init, callTool('handoff', { scope })]);
+  const { controller_brief: brief, controller, active_workers } = toolData(snapshot);
+  assert.equal(controller, null);
+  assert.deepEqual(active_workers, []);
+  assert.ok(started.instructions.includes(brief));
+  assert.match(brief, /讨论想法不等于派单/);
+  assert.match(brief, /反证/);
+  assert.match(brief, /只暂停依赖答案的部分/);
+  assert.match(brief, /重看条件/);
+  assert.match(brief, /小样试验收标准.*不同解法/);
+  assert.match(brief, /证据不足记待验.*授权内补必要条件/);
+  assert.match(brief, /可选改进不拦合格稿.*投入规模.*须明确授权/);
+  assert.match(brief, /record_progress/);
+  assert.equal(runStdio(fixture, [], [init])[0].instructions, undefined);
+
+  const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
+  config.skills = { useBuiltin: false };
+  writeFileSync(fixture.configPath, JSON.stringify(config));
+  const [custom, fallback] = runStdio(fixture, ['--controller'], [init, callTool('handoff', { scope })]);
+  assert.equal(toolData(fallback).controller_brief, null);
+  assert.ok(!custom.instructions.includes(brief));
+});
+
+test('the controller fits the built-in budget alongside a short project override', t => {
+  const { projectRoot, openContext } = createFixture(t);
+  const folder = path.join(projectRoot, '.goalos', 'skills');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(folder, 'controller.md'), 'Keep the submitted source intact.');
+  const { config } = openContext();
+  const rules = resolveRoleSkills(config, { role: 'controller', projectDir: projectRoot });
+  assert.deepEqual(rules.sources.map(s => s.tier), ['builtin', 'project']);
+  assert.ok(rules.sources.every(s => !s.truncated));
+  assert.ok(rules.text.endsWith('Keep the submitted source intact.'));
+  assert.ok(Buffer.byteLength(rules.text) <= 6144);
+});
+
 test('MCP stdio defaults to read-only tools and refuses controller writes', t => {
   const fixture = createFixture(t);
   const [list, claim, dispatch, handoff] = runStdio(fixture, [], [
@@ -359,8 +404,8 @@ test('MCP stdio controller mode exposes controller tools and executes board and 
     callTool('learning_query', { scope, role: 'executor', query: 'completion receipt' }),
   ]);
 
-  assert.deepEqual(list.tools.map(tool => tool.name).sort(), [...readTools, ...writeTools].sort());
-  for (const tool of list.tools) assert.equal(tool.annotations.readOnlyHint, readTools.includes(tool.name));
+  assert.deepEqual(list.tools.map(tool => tool.name).sort(), [...readTools, ...writeTools, 'experiment_read','feedback_read','learning_history', 'task_files'].sort());
+  for (const tool of list.tools) assert.equal(tool.annotations.readOnlyHint, readTools.includes(tool.name) || ['experiment_read','feedback_read','learning_history','task_files'].includes(tool.name));
   const claimed = toolData(claim);
   assert.equal(claimed.claimed, true);
   assert.equal(claimed.controller.controller_id, 'controller-fixture');

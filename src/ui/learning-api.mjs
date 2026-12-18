@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { getLearningStatus, reviewLearningCandidate, triggerAutoLearning } from '../auto-learn.mjs';
 import { refreshBoardConfig, updateConfigFile } from '../config.mjs';
-import { updateLearningEntry } from '../learning.mjs';
+import { updateLearningEntry, recheckLessonIds } from '../learning.mjs';
 import { setTaskLifecycle } from '../task-lifecycle.mjs';
 import { createTaskScaffold, initWorkspace } from '../workspace-init.mjs';
 import { resolveProjectNameMap, resolveScopeTarget } from '../workspace.mjs';
@@ -31,13 +31,23 @@ export function learningBadge(ctx, scope) {
   };
 }
 
-export function collectLearningOverview(ctx, { scope, readOnly = false } = {}) {
+export function collectLearningOverview(ctx, { scope, readOnly = false, filter, offset = 0 } = {}) {
   try { refreshBoardConfig(ctx.config); } catch {}
   const nameMap = resolveProjectNameMap(ctx.config);
-  let targetProject = null;
+  let target = null;
   if (scope) {
-    try { targetProject = resolveScopeTarget(ctx.config, scope).projectId; } catch {}
+    try { target = resolveScopeTarget(ctx.config, scope); } catch {}
   }
+  const targetProject = target?.projectId ?? null;
+  const originals = Object.entries(target?.item?.files ?? {});
+  // A relative filename needs a known source task. Project-wide lessons can
+  // outlive their original task, so never guess the source from a basename.
+  const evidence = ({ evidence_path, source_scope, ...row }) => {
+    const origin = row.scope || source_scope || row.task_scope;
+    const match = (!origin || origin === scope) && (row.project === targetProject || row.project === 'common')
+      && originals.find(([name, full]) => full === evidence_path || (origin === scope && name === evidence_path));
+    return { ...row, evidence_file: match ? match[0] : null };
+  };
 
   const pending = ctx.db.prepare(
     `SELECT candidate_id, run_id, scope, project, project_name, task_name, suggested_scope, role,
@@ -46,18 +56,41 @@ export function collectLearningOverview(ctx, { scope, readOnly = false } = {}) {
      WHERE status = 'pending_review'
      ORDER BY (scope = ?) DESC, created_at DESC
      LIMIT 30`
-  ).all(scope || '');
+  ).all(scope || '').map(evidence);
 
+  // Apply the selected tab before limiting rows. A busy unrelated project
+  // must not push all the current project's evidence off the first page.
+  const filters = new Map([
+    ['verified',["verified_status='verified'"]],
+    ['unverified',["verified_status='unverified'"]],
+    ['deprecated',["verified_status='deprecated'"]],
+    ['common',["verified_status='verified' AND scope_level='common'"]],
+    ['task',["verified_status='verified' AND scope_level='task' AND project=? AND task_scope=?",targetProject,scope??'']],
+    ['project',["verified_status='verified' AND scope_level='project' AND project=?",targetProject]],
+    ['relevant',scope ? ["verified_status='verified' AND (project='common' OR (project=? AND (scope_level!='task' OR task_scope=?)))",targetProject,scope]
+      : ["verified_status='verified'"]],
+  ]);
+  // Derive the tab before paging. Never change the historical approval.
+  const blocked=recheckLessonIds(ctx);
+  const flag='id IN (SELECT value FROM json_each(?))';
+  const status="CASE WHEN verified_status='verified' AND "+flag+" THEN 'unverified' ELSE verified_status END";
+  const [base,...params]=filters.get(filter)??['1'];
+  const condition=base.replace('verified_status',status);
+  if(condition!==base) params.unshift(JSON.stringify(blocked));
+  const total = ctx.db.prepare('SELECT count(*) AS n FROM learnings WHERE '+condition).get(...params).n;
+  const start = Number.isSafeInteger(offset) && offset>=0 && offset<total ? offset : 0;
   const allLearnings = ctx.db.prepare(
     `SELECT id, project, project_name, scope_level, task_scope, role, pattern, when_it_happens,
-            bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at
-     FROM learnings
+            bad_example, good_example, check_how, scope_limit, evidence_path, verified_status, hit_count, updated_at,
+            (SELECT source_scope FROM learning_history WHERE learning_id=learnings.id ORDER BY revision DESC LIMIT 1) AS source_scope
+     FROM learnings WHERE ${condition}
      ORDER BY CASE verified_status WHEN 'verified' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END,
        CASE scope_level WHEN 'task' THEN 0 WHEN 'project' THEN 1 ELSE 2 END,
-       hit_count DESC, updated_at DESC
-     LIMIT 120`
-  ).all().map(row => ({
+       hit_count DESC, updated_at DESC, id DESC
+     LIMIT 120 OFFSET ?`
+  ).all(...params,start).map(evidence).map(row => ({
     ...row,
+    ...(blocked.includes(row.id) && {needs_recheck:true,verified_status:row.verified_status==='verified'?'unverified':row.verified_status}),
     project_label: row.project === 'common' ? 'common' : (row.project_name || nameMap.get(row.project) || row.project),
     scope_level: row.scope_level || (row.project === 'common' ? 'common' : 'project'),
     relevant_to_scope: !scope
@@ -78,6 +111,7 @@ export function collectLearningOverview(ctx, { scope, readOnly = false } = {}) {
   return {
     scope: scope || null,
     target_project: targetProject,
+    page:{total,offset:start,next_offset:start+120<total?start+120:null},
     auto_learn: { ...ctx.config.autoLearn },
     engines: Object.keys(ctx.config.engines ?? {}),
     config_path: ctx.config.configPath,
@@ -159,7 +193,8 @@ export function handleLearningWrite(ctx, pathname, body) {
         project: body.project,
         task: body.task,
         goal: body.goal,
-        authorize: body.authorize === true,
+        authorize: body.newProject !== true && body.authorize === true,
+        newProject: body.newProject === true,
       });
     }
     const res = initWorkspace({

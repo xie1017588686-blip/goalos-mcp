@@ -1,0 +1,51 @@
+{
+  "lessons": [
+    {
+      "key": "cache",
+      "pattern": "缓存失效",
+      "role": "executor",
+      "scope_level": "project",
+      "verified_status": "verified",
+      "when_it_happens": "刷新缓存",
+      "bad_example": "沿用旧数据",
+      "good_example": "读取新值",
+      "scope_limit": "仅缓存开启时",
+      "check_how": "比对版本",
+      "evidence_path": "sample.md"
+    },
+    {
+      "key": "clock",
+      "pattern": "时间戳精度",
+      "role": "executor",
+      "scope_level": "common",
+      "verified_status": "verified",
+      "when_it_happens": "转换时间戳",
+      "bad_example": "混用时间单位",
+      "good_example": "确认秒或毫秒",
+      "scope_limit": "仅数值时间戳",
+      "check_how": "检查往返转换",
+      "evidence_path": "sample.md"
+    }
+  ],
+  "tasks": [
+    {
+      "name": "timestamp",
+      "prompt": "检查时间戳精度",
+      "expected": [
+        "clock"
+      ]
+    },
+    {
+      "name": "cache",
+      "prompt": "缓存失效后刷新缓存",
+      "expected": [
+        "cache"
+      ]
+    },
+    {
+      "name": "unrelated",
+      "prompt": "调整目录间距",
+      "expected": []
+    }
+  ]
+}
