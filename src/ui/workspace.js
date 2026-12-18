@@ -1,3 +1,4 @@
+import { resourceView } from './resource-view.js';
 import { collaborationView } from './collaboration-view.js';
 import { activityControls } from './activity.js';
 import { dialogueView } from './dialogue-view.js';
@@ -7,14 +8,14 @@ import { effectiveBadgeKey, postTaskState, projectView } from './project-view.js
 const el = id => document.getElementById(id);
 const make = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
 const words = {
-  zh: { filterBoard:'搜索与筛选', projects: '活跃工单', workspace: '工作区', graph: '关系图', docs: '原件', board: '聊天板', timeline: '过程动态',
-    overview: '概览', members: '成员', learning: '经验', project: '项目总览', back: '返回', live: '实时', reconnecting: '正在重连', openBoard: '打开留言板原件',
-    searchNav: '搜索项目或历史工单…', historyToggle: n => `以往工单 (${n})`, otherProjects: n => `其他项目 (${n})`,
+  zh: { filterBoard:'搜索与筛选', projects: '活跃工单', workspace: '工作区', graph: '关系图', docs: '任务原件', board: '聊天板', timeline: '过程动态',
+    overview: '概览', members: '成员', learning: '经验', resources:'资源', project: '项目总览', back: '返回', live: '实时', reconnecting: '正在重连', openBoard: '打开留言板原件',
+    searchNav: '搜索工单', historyToggle: n => `以往工单 (${n})`, otherProjects: n => `其他项目 (${n})`,
     closeTask: '结单收起', reactivateTask: '重新激活', waitingTag: name => `等 ${name}`,
     noTask: '这个项目还没有任务记录。', noFiles: '本任务还没有 Markdown 原件。', noSearchHit: '没有匹配的项目或工单。' },
   en: { filterBoard:'Search and filters', projects: 'Work orders', workspace: 'Workspace', graph: 'Graph', docs: 'Originals', board: 'Chat board', timeline: 'Timeline',
-    overview: 'Overview', members: 'Members', learning: 'Learnings', project: 'Project overview', back: 'Back', live: 'Live', reconnecting: 'Reconnecting', openBoard: 'Open original board',
-    searchNav: 'Search projects & history…', historyToggle: n => `History (${n})`, otherProjects: n => `Other projects (${n})`,
+    overview: 'Overview', members: 'Members', learning: 'Learnings', resources:'Resources', project: 'Project overview', back: 'Back', live: 'Live', reconnecting: 'Reconnecting', openBoard: 'Open original board',
+    searchNav: 'Search tasks', historyToggle: n => `History (${n})`, otherProjects: n => `Other projects (${n})`,
     closeTask: 'Close to history', reactivateTask: 'Reactivate', waitingTag: name => `Wait ${name}`,
     noTask: 'This project has no task records.', noFiles: 'No Markdown documents for this task.', noSearchHit: 'No matching projects or tasks.' },
 };
@@ -29,10 +30,11 @@ let primaryView = 'overview';
 let connected = false;
 let navigationKey = '';
 let subscriptionView;
-const payloadView = () => ['overview','graph'].includes(contextMode) ? contextMode : 'detail';
+const payloadView = () => contextMode === 'resources' ? 'overview' : ['overview','graph'].includes(contextMode) ? contextMode : 'detail';
 let documentAnchor = '';
-let renderedFile, renderedText;
+let renderedFile, renderedText, renderedAnchor, renderedScope;
 let learningKey = '';
+const resources = resourceView(el('resource-view'));
 
 const currentItem = () => state?.item && state.item.project === selectedProject && state.item.scope === selectedScope ? state.item : null;
 const boardName = item => item?.board_file && Object.hasOwn(item.files ?? {}, item.board_file)
@@ -64,7 +66,51 @@ const collaboration = collaborationView(el('collaboration-view'), {
     if (selectedScope === scope) open(scope);
   },
 });
+function preview(scope, version, file) {
+  const modal = el('published');
+  const content = el('published-content');
+  const more = el('published-more');
+  const zh = state.lang === 'zh';
+  const abort = new AbortController();
+  let offset = 0;
+  modal.dataset.version = version;
+  modal.dataset.scope = scope;
+  modal.dataset.sha256 = file.sha256;
+  modal.onclose = () => abort.abort();
+  el('published-close').textContent = zh ? '关闭' : 'Close';
+  el('published-close').onclick = () => modal.close();
+  el('published-title').textContent = file.source;
+  el('published-version').textContent = version+' · SHA-256 '+file.sha256;
+  content.textContent = zh ? '核对中…' : 'Checking…';
+  more.textContent = zh ? '加载更多' : 'Load more';
+  more.hidden = true;
+  const load = async () => {
+    more.disabled = true;
+    try {
+      const query = new URLSearchParams({scope,version,path:file.path,offset});
+      const route=version==='source'?'citation':'published';
+      if(version==='source') query.set('sha256',file.sha256);
+      const response = await fetch('/api/workspace/'+route+'?'+query, { signal:abort.signal });
+      const page = await response.json();
+      if (!response.ok || page.sha256 !== file.sha256 || page.version !== version) throw new Error();
+      if (!offset) content.replaceChildren();
+      content.append(page.text);
+      offset = page.next_offset;
+      more.hidden = offset === null;
+    } catch {
+      if (abort.signal.aborted) return;
+      content.textContent = zh ? '当版无法核对或无法预览，请返回概览查看。' : 'This version could not be verified or previewed. Check the overview.';
+      more.hidden = true;
+    }
+    more.disabled = false;
+  };
+  more.onclick = load;
+  modal.showModal();
+  load();
+}
+
 const controls = activityControls({
+  preview,
   showDocument: (file, anchor) => showPane('docs', file, anchor),
   showBoard: () => showPane('board'),
   showContext: mode => showPane(mode),
@@ -121,7 +167,7 @@ function open(scope, doc, anchor) {
 }
 
 function showPane(next, doc, anchor) {
-  if (['overview','board','members','graph','learning'].includes(next)) primaryView = next;
+  if (['overview','board','members','graph','learning','resources'].includes(next)) primaryView = next;
   contextMode = next;
   documentAnchor = anchor ?? '';
   const item = currentItem();
@@ -145,7 +191,7 @@ function showPane(next, doc, anchor) {
 
 function setMenu(opened) {
   el('sidebar').classList.toggle('open', opened);
-  el('menu').setAttribute('aria-expanded', String(opened));
+  syncMenu();
   el('scrim').hidden = !opened;
 }
 
@@ -172,28 +218,36 @@ function renderTaskButton(project, task, item, labels) {
 
 function renderProjectGroup(project, item, labels, query) {
   const group = make('div', 'project-group');
+  const tint = state.projects.indexOf(project) % 5;
+  group.dataset.tint = tint;
   const activeTasks = project.tasks.filter(t => t.active);
   const historyTasks = project.tasks.filter(t => !t.active);
   const isExpanded = Boolean(query) || expanded.has(project.name);
 
   const control = make('button', 'project-button');
-  control.setAttribute('aria-expanded', String(isExpanded));
+  control.title = labels.project+' · '+project.name;
   if (contextMode === 'project' && selectedProject === project.name) control.setAttribute('aria-current', 'page');
-  control.append(make('i', 'chevron'), make('i', 'folder'), make('span', 'nav-label', project.name));
+  control.append(make('i', 'folder'), make('span', 'nav-label', project.name));
   if (activeTasks.length > 0) control.append(make('small', 'nav-count', String(activeTasks.length)));
+  const toggle = make('button','project-fold');
+  toggle.setAttribute('aria-expanded',String(isExpanded));
+  toggle.setAttribute('aria-label',project.name+' · '+(isExpanded ? (state.lang==='en'?'Collapse':'收起') : (state.lang==='en'?'Expand':'展开')));
+  toggle.append(make('i','chevron'));
+  toggle.disabled = Boolean(query);
+  toggle.onclick = () => {
+    if (isExpanded) expanded.delete(project.name);
+    else expanded.add(project.name);
+    renderNav(state.projects,currentItem(),labels);
+  };
   control.onclick = () => {
-    if (contextMode === 'project' && selectedProject === project.name) {
-      if (expanded.has(project.name)) expanded.delete(project.name);
-      else expanded.add(project.name);
-      renderNav(state.projects, currentItem(), labels);
-      return;
-    }
     expanded.add(project.name);
     selectedProject = project.name;
     setMenu(false);
     showPane('project');
   };
-  group.append(control);
+  const line = make('div','project-heading');
+  line.append(toggle,control);
+  group.append(line);
 
   if (isExpanded) {
     if (query) {
@@ -280,21 +334,36 @@ function portraits(item) {
   return pictures;
 }
 
+function locateQuote() {
+  el('body').querySelector('.document-target')?.scrollIntoView({ block:'center' });
+}
+
 function renderDocument(text, empty) {
   const body = el('body');
-  if (!documentAnchor && renderedFile === selectedFile && renderedText === text) return;
+  const jump = el('locate-quote');
+  const changed = renderedFile !== selectedFile || renderedScope !== selectedScope;
+  const reposition = changed || renderedAnchor !== documentAnchor;
+  if (!reposition && renderedText === text) return;
+  renderedScope = selectedScope;
   renderedFile = selectedFile;
+  renderedAnchor = documentAnchor;
   renderedText = text;
-  const start = documentAnchor ? text?.lastIndexOf(documentAnchor) : -1;
-  if (!(start >= 0)) {
+  const start = documentAnchor && text ? text.lastIndexOf(documentAnchor) : -1;
+  const zh = state.lang !== 'en';
+  jump.hidden = !documentAnchor;
+  jump.disabled = start < 0;
+  if (start < 0) {
+    jump.textContent = zh ? '未找到引用' : 'Quote not found';
     body.textContent = text ?? empty;
+    if (reposition) el('doc-view').scrollTop = 0;
     return;
   }
+  const repeated = text.indexOf(documentAnchor) !== start;
+  jump.textContent = repeated ? (zh ? '定位到末次匹配' : 'Last match') : (zh ? '回到引用' : 'Find quote');
   const match = make('mark', 'document-target', documentAnchor);
   body.replaceChildren(document.createTextNode(text.slice(0, start)), match,
     document.createTextNode(text.slice(start + documentAnchor.length)));
-  if (contextMode === 'docs') requestAnimationFrame(() => match.scrollIntoView({ block: 'center' }));
-  documentAnchor = '';
+  if (reposition) requestAnimationFrame(locateQuote);
 }
 
 function renderDelivery(item, language) {
@@ -311,8 +380,12 @@ function renderDelivery(item, language) {
   if (steps.length) {
     const pendingReview = steps.filter(step => ['submitted', 'received'].includes(step.state)).length;
     const returned = steps.filter(step => ['returned', 'reopened'].includes(step.state)).length;
+    const recheck = steps.filter(step => step.state === 'recheck').length;
+    const untracked = steps.filter(step => step.integrity === 'untracked').length;
     const missing = steps.filter(step => step.state === 'missing').length;
     const states = [];
+    if (recheck) states.push(zh ? recheck+' 项待复验' : recheck+' to recheck');
+    if (untracked) states.push(zh ? untracked+' 项仅有历史验收' : untracked+' accepted on record only');
     if (returned) states.push(zh ? returned+' 项待返修' : returned+' for revision');
     if (missing) states.push(zh ? missing+' 项缺件' : missing+' missing');
     if (pendingReview) states.push(zh ? pendingReview+' 项待验收' : pendingReview+' awaiting review');
@@ -321,7 +394,11 @@ function renderDelivery(item, language) {
     button.textContent = states.join(' · ') || (zh ? '当前步骤待核实' : 'Current steps unverified');
     return;
   }
-  if (awaiting) button.textContent = zh ? `${awaiting} 项待验收` : `${awaiting} awaiting review`;
+  const recheck = outputs.filter(output => output.state === 'recheck').length;
+  const untracked = outputs.filter(output => output.integrity === 'untracked').length;
+  if (recheck) button.textContent = zh ? `${recheck} 项待复验` : `${recheck} to recheck`;
+  else if (awaiting) button.textContent = zh ? `${awaiting} 项待验收` : `${awaiting} awaiting review`;
+  else if (untracked) button.textContent = zh ? `${untracked} 项仅有历史验收` : `${untracked} accepted on record only`;
   else if (outputs.length) button.textContent = zh ? `验收 ${accepted}/${outputs.length}` : `Reviewed ${accepted}/${outputs.length}`;
   else if (submitted) button.textContent = zh ? '有回传 · 验收未登记' : 'Submission recorded · no review';
   else button.textContent = zh ? '验收未登记' : 'Review not recorded';
@@ -389,13 +466,31 @@ function render() {
   el('crumb').classList.toggle('is-link', !isProjectView && Boolean(selectedProject));
   el('title').textContent = isProjectView ? (activeProjectObj?.name ?? labels.workspace) : (item?.task ?? selectedProject ?? labels.workspace);
   renderTaskStateBtn(projects, item, labels);
+  const published = el('published');
+  const current = item?.snapshot?.current;
+  if (published.open && (published.dataset.scope !== item?.scope || (published.dataset.version === 'source'
+      ? item.snapshot?.statement?.stale || !item.snapshot?.statement?.evidence?.some(e=>e.sha256===published.dataset.sha256)
+      : current?.status !== 'current' || current.version !== published.dataset.version))) published.close();
+  const build = state.build;
+  el('running-build').textContent = build ? 'v'+build.version+' · '+(build.commit || (language === 'zh' ? '提交号未知' : 'Unknown commit')) : '';
   renderDelivery(isProjectView ? null : item, language);
+  el('delivery-status').title = el('delivery-status').textContent;
+  el('title').title=el('title').textContent;
+  syncMenu();
+  el('originals').hidden = !item || isProjectView;
+  el('crumb').disabled = isProjectView || !selectedProject;
   renderLearningBadge(state.learning, language);
   renderNav(projects, item, labels);
   el('project-workspace').dataset.view = contextMode;
   el('workspace-toolbar').hidden = isProjectView;
   for (const tab of el('task-tabs').querySelectorAll('[data-view]')) {
-    tab.setAttribute('aria-pressed', String(tab.dataset.view === primaryView));
+    const active = tab.dataset.view === primaryView;
+    if (active && tab.getAttribute('aria-pressed') !== 'true') {
+      const tabs = el('task-tabs');
+      const rect = tab.getBoundingClientRect(), bar = tabs.getBoundingClientRect();
+      if (rect.left < bar.left || rect.right > bar.right) tabs.scrollLeft += rect.left - bar.left;
+    }
+    tab.setAttribute('aria-pressed', String(active));
   }
   updateConnection();
   el('context-title').textContent = labels[contextMode];
@@ -404,6 +499,8 @@ function render() {
   el('assignment-view').hidden = contextMode !== 'overview';
   el('doc-view').hidden = contextMode !== 'docs';
   el('collaboration-view').hidden = !['timeline', 'graph', 'members'].includes(contextMode);
+  el('resource-view').hidden = contextMode !== 'resources';
+  resources.show(contextMode === 'resources' ? item?.scope : null, language);
   el('learning-view').hidden = contextMode !== 'learning';
   el('project-view').hidden = !isProjectView;
   el('composer').hidden = !item || isProjectView;
@@ -426,6 +523,7 @@ function render() {
     if (selectedFile === displayedFile) renderDocument(item && state.text, item ? labels.noFiles : labels.noTask);
     else {
       renderedFile = renderedText = undefined;
+      el('locate-quote').hidden = true;
       el('body').textContent = '';
     }
   }
@@ -449,6 +547,7 @@ function render() {
   controls.render(state, item, faces);
 }
 
+el('locate-quote').onclick = locateQuote;
 el('files').onchange = () => showPane('docs', el('files').value);
 el('delivery-status').onclick = () => showPane('overview');
 el('learning-status').onclick = () => showPane('learning');
@@ -456,15 +555,44 @@ el('crumb').onclick = () => { if (selectedProject && contextMode !== 'project') 
 el('nav-search').oninput = () => { navQuery = el('nav-search').value; if (state) renderNav(state.projects, currentItem()); };
 el('context-back').onclick = () => showPane(primaryView);
 for (const tab of el('task-tabs').querySelectorAll('[data-view]')) tab.onclick = () => showPane(tab.dataset.view);
-el('menu').onclick = () => setMenu(!el('sidebar').classList.contains('open'));
+el('originals').onclick = () => showPane('docs');
+const narrow = matchMedia('(max-width: 800px)');
+function syncMenu() {
+  const desktop = !narrow.matches;
+  const on = desktop ? !document.body.classList.contains('rail-hidden') : el('sidebar').classList.contains('open');
+  el('sidebar').inert = !on;
+  el('menu').setAttribute('aria-expanded',String(on));
+  el('menu').title = state?.lang==='en' ? 'Toggle sidebar' : '展开或收起项目栏';
+}
+el('menu').onclick = () => {
+  if (narrow.matches) setMenu(!el('sidebar').classList.contains('open'));
+  else { document.body.classList.toggle('rail-hidden'); syncMenu(); }
+};
+narrow.addEventListener('change',()=>setMenu(false));
+syncMenu();
+document.querySelector('.nav-search-wrap kbd').textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
 el('scrim').onclick = () => setMenu(false);
 document.addEventListener('keydown', event => {
+  if (document.querySelector('dialog[open]')) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='k') {
+    event.preventDefault();
+    document.body.classList.remove('rail-hidden');
+    setMenu(narrow.matches);
+    el('nav-search').focus();
+    el('nav-search').select();
+    return;
+  }
   if (event.key !== 'Escape') return;
+  if (event.target===el('nav-search') && navQuery) {
+    el('nav-search').value='';
+    el('nav-search').oninput();
+    return;
+  }
   setMenu(false);
   if (contextMode !== primaryView) showPane(primaryView);
 });
 const initial = new URLSearchParams(location.search);
-const views = new Map([['overview', 'overview'], ['board', 'board'], ['graph', 'graph'], ['members', 'members'], ['learning', 'learning'], ['project', 'project'], ['docs', 'docs'], ['live', 'graph']]);
+const views = new Map([['overview', 'overview'], ['board', 'board'], ['graph', 'graph'], ['members', 'members'], ['learning', 'learning'], ['resources','resources'], ['project', 'project'], ['docs', 'docs'], ['live', 'graph']]);
 const requestedView = initial.get('view');
 if (views.has(requestedView)) {
   contextMode = views.get(requestedView);

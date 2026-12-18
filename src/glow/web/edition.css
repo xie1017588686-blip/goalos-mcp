@@ -1,0 +1,171 @@
+/* The response and its source occupy the same reading position. */
+.reading-scene{border-radius:26px;isolation:isolate}
+.reading-scene #moment{top:45%;left:4.9%;width:47%;max-width:47%}
+.reading-scene #moment h1{font-size:42px;margin:0 0 18px;line-height:1.36;max-width:14em;overflow-wrap:anywhere}
+.reading-scene #moment h1.long{font-size:33px}
+.reading-scene #moment p{font-size:16px;max-width:30em;line-height:1.78;text-wrap:pretty;color:#e5e4d0;display:-webkit-box;-webkit-line-clamp:3}
+.reading-scene .heroactions{gap:24px;margin-top:26px}
+.reading-scene .heroactions .worklink{gap:8px}
+.reading-scene #moment blockquote{font:600 23px/1.64 var(--serif);margin:0;max-width:24em;overflow-wrap:anywhere;color:#f6e7c5;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.reading-scene #moment.quote-mode h1{font:500 14px/1.5 var(--sans);color:#edce8e;margin:0 0 12px}
+.sourceLine{display:flex;align-items:center;gap:13px;color:#c7d3bd;font-size:13px;margin-top:20px}
+.sourceLine time{white-space:nowrap}
+.sourceLine time:before{content:'';display:inline-block;width:3px;height:3px;border-radius:50%;background:#dec577;vertical-align:middle;margin-right:12px}
+.reading-scene .turns{bottom:6.7%;left:4.9%}
+.revealHint{display:inline-flex;align-items:center;gap:8px;color:#c7d2bc;font-size:12px;margin-left:14px}
+.revealHint kbd{font-size:11px;color:inherit;line-height:19px;padding-inline:7px;border-radius:6px;border:1px solid #cfce9d70}
+.story-index{display:flex;align-items:stretch;justify-content:space-between;gap:0;margin:0 1.6%;border-bottom:1px solid var(--line)}
+.chapter{position:relative;flex:1;min-width:0;gap:11px;padding:20px 20px;justify-content:flex-start;font-size:14px;line-height:1.55;color:var(--muted)}
+.chapter:first-child{padding-left:0}
+.chapter:last-child{padding-right:0}
+.chapter:not(:first-child):before{content:'';position:absolute;left:0;height:16px;border-left:1px solid var(--line)}
+.chapter b{font-weight:500;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.chapter{justify-content:center;font-size:15px}
+.chapter:is(:first-child,:last-child){padding-inline:17px}
+.sourceLine .see-origin{display:inline-flex;align-items:center;gap:2px;text-decoration:underline;text-decoration-color:#ddbf7f7d;text-underline-offset:4px}
+.sourceLine .see-origin:hover{color:var(--gold)}
+.reading-scene .point time{width:max-content;max-width:130px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;padding:1px 3px}
+.reading-scene .point:not(:hover):not(:focus-visible) time{opacity:0}
+.reading-scene .point[aria-pressed=true] span{width:15px;height:15px}
+.arrival{border-bottom:1px solid var(--line);padding:12px 0}
+.arrival p{font-size:14px}
+.origin-line{display:flex;justify-content:space-between;align-items:center;gap:16px;color:var(--muted);font-size:13px}
+.reading-copy{max-width:43em;margin:0 auto 28px;padding-bottom:12px}
+.dialogbody .reading-copy h1{font-size:31px;margin:25px 0 22px}
+.reading-copy h2{margin:36px 0 12px;font-size:22px;line-height:1.45}
+.reading-copy p{line-height:1.94;margin:14px 0;font-size:16px}
+.reading-copy blockquote{margin:18px 0;font:600 21px/1.75 var(--serif);color:var(--accent)}
+#rawText{padding-top:17px}
+.dialogbody .passage p,.dialogbody .arrival p,.briefBlock p{max-width:43em}
+.reading-list .reading-line{padding-block:20px}
+.spread .feature-link{padding-block:13px}
+.chapter time{font-size:12px;margin-left:auto;flex:none;font-weight:400;color:var(--muted)}
+.chapter span{display:grid;place-items:center;flex:none;width:23px;height:23px}
+.chapter[aria-pressed=true]{color:var(--ink)}
+.chapter[aria-pressed=true] b{font-weight:700}
+.chapter[aria-pressed=true] span,.chapter:hover{color:var(--accent)}
+.chapter[aria-pressed=true]:after{content:'';position:absolute;left:12px;right:12px;height:2px;background:var(--active);bottom:0}
+.chapter:first-child[aria-pressed=true]:after{left:0}
+.spread,.decisions,.due{margin:34px 1.6% 0}
+.spread{display:grid;grid-template-columns:minmax(0,1.64fr) minmax(300px,1fr);gap:7%}
+.spread .sectionhead,.decisions .sectionhead{margin:0 0 8px}
+.spread h2,.decisions h2,.due h2{font-size:24px;letter-spacing:.016em}
+.reading-line,.change-line,.feature-link,.due button{width:100%;padding:15px 1px;display:flex;gap:17px;border-bottom:1px solid var(--line);justify-content:flex-start;line-height:1.55;overflow-wrap:anywhere;transition:background-color .2s}
+.reading-line:hover,.change-line:hover,.feature-link:hover,.due button:hover,.briefPart:hover{background:var(--soft)}
+.reading-line>span:nth-child(2),.change-line>span:nth-child(2),.feature-link>span:nth-child(2),.due button>span{flex:1;min-width:0}
+.reading-label{display:inline-flex;white-space:nowrap;align-items:center;gap:8px;color:var(--accent);font-size:13px;width:84px;flex:none}
+.reading-interest .reading-label,.reading-example .reading-label,.reading-preference .reading-label{color:var(--blue)}
+.reading-line b,.change-line b,.feature-link b{font-weight:600;font-size:15px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.reading-line small,.change-line small,.feature-link small,.due small{font-size:13px;display:block;color:var(--muted);margin-top:5px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.reading-line>svg:last-child,.change-line>svg:last-child,.feature-link>svg:last-child,.due button>svg:last-child{color:var(--muted)}
+.change-line>span:first-child,.due button>svg:first-child{color:var(--accent)}
+.feature-link .binding{width:34px;height:43px;flex:none}
+.before-after{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:4%}
+.due{padding:15px 0 0}
+.briefPart{display:flex;align-items:flex-start;gap:14px;justify-content:flex-start;text-align:left;width:100%;padding:15px 0;border-bottom:1px solid var(--line)}
+.briefPart>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.briefPart>svg{color:var(--accent);margin-top:5px}
+.briefPart small{display:block;font-size:13px;color:var(--muted);margin-top:4px;line-height:1.6}
+.briefPart b{font-weight:550;font-size:16px}
+.briefPart em{font-style:normal;display:block;font-size:13px;color:var(--accent);margin-bottom:6px}
+.briefBlock{margin-top:26px}
+.briefBlock h3{margin:0 0 8px}
+.briefBlock ul{margin:10px 0 0;padding-left:1.3em}
+.briefBlock p,.briefBlock li{margin:7px 0;line-height:1.8;overflow-wrap:anywhere}
+.annotated{color:var(--accent);margin:20px 0;line-height:1.7}
+.inlineRule{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.inlineRule .link{font-size:13px}
+#dialog .original-quote{font:600 21px/1.8 var(--serif);margin:16px 0 22px;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:no-preference){
+ .reading-scene #moment blockquote{animation:page .3s cubic-bezier(.2,.8,.3,1)}
+}
+@media(min-width:760px){
+ .reading-scene{min-height:365px;height:clamp(378px,29vw,435px)}
+}
+@media(min-width:760px) and (max-height:830px){
+ .reading-scene{height:340px;min-height:340px}
+ .reading-scene #moment h1{margin-bottom:12px;font-size:36px}
+ .reading-scene #moment h1.long{font-size:29px}
+ .reading-scene #moment p{font-size:15px;line-height:1.65}
+ .reading-scene .heroactions{margin-top:17px}
+ .reading-scene #moment blockquote{font-size:20px;-webkit-line-clamp:3}
+ .sourceLine{margin-top:13px}
+ .chapter{padding-block:14px}
+ .spread{margin-top:25px}
+ .reading-line,.feature-link{padding-block:12px}
+}
+@media(max-width:1130px){
+ .reading-scene #moment h1{font-size:34px}
+ .reading-scene #moment h1.long{font-size:29px}
+ .reading-scene .heroactions{gap:16px}
+ .revealHint{display:none}
+ .chapter time{display:none}
+ .chapter{font-size:14px}
+ .chapter{padding-inline:14px;gap:7px}
+ .spread{gap:4.2%;grid-template-columns:minmax(0,1.35fr) minmax(270px,1fr)}
+ .reading-label{width:76px;gap:5px}
+ .reading-line,.feature-link,.change-line{gap:11px}
+}
+@media(max-width:930px){
+ .reading-scene #moment h1{font-size:30px}
+ .reading-scene #moment p{font-size:14px}
+ .reading-scene .heroactions{gap:13px}
+ .reading-scene .heroactions .worklink{font-size:13px}
+ .reading-scene .heroactions .worklink svg{display:none}
+ .reading-scene .heroactions .gold{min-height:40px;font-size:13px;padding:9px 13px}
+ .spread{grid-template-columns:1fr;gap:34px}
+ .before-after{grid-template-columns:1fr}
+}
+@media(max-width:759px){
+ .reading-scene #moment{width:auto;max-width:100%;top:auto;left:auto;padding:10px 21px 0}
+ .reading-scene #moment h1,.reading-scene #moment h1.long{font-size:25px;margin:4px 0 11px}
+ .reading-scene #moment p{font-size:14px}
+ .reading-scene #moment blockquote{font-size:18px;-webkit-line-clamp:4}
+ .reading-scene .turns{bottom:auto;left:auto;margin:16px 21px 19px;gap:6px}
+ .sourceLine{gap:8px}
+ .sourceLine .see-origin{white-space:nowrap}
+ .reading-scene .heroactions{margin-top:17px;gap:17px;flex-wrap:wrap;row-gap:6px}
+ .dialogbody .reading-copy h1{font-size:24px}
+ .reading-copy h2{font-size:20px}
+ .reading-copy blockquote{font-size:18px}
+ .reading-copy p{font-size:15px}
+ .sourceLine{font-size:12px;margin-top:14px}
+ .sourceLine .hero-work{max-width:61%}
+ .story-index{overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;scrollbar-width:thin}
+ .chapter{flex:0 0 auto;max-width:78%;padding-block:15px;scroll-snap-align:start}
+ .spread,.decisions,.due{margin:25px 1.5% 0}
+ .spread h2,.decisions h2,.due h2{font-size:21px}
+ .reading-line,.change-line,.feature-link{padding-block:13px;gap:9px}
+ .reading-line b,.feature-link b{font-size:14px}
+ .reading-label{width:70px;font-size:12px}
+ .spread .shelf{display:block}
+ .chapter:last-child{padding-right:16px}
+ .reading-list .reading-line{padding-block:15px}
+}
+@media(max-width:360px){
+ .reading-scene .heroactions{gap:9px}
+ .reading-scene .heroactions .gold{padding:8px 11px}
+ .reading-scene #moment{padding-inline:15px}
+ .reading-scene .turns{margin-inline:15px}
+ .sourceLine{flex-wrap:wrap;row-gap:2px}
+}
+
+.sourceLine .see-origin{flex:none;white-space:nowrap}
+.story-index{position:relative;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+@media(min-width:760px){
+ .chapter{flex:1 0 21%;max-width:100%}
+ .reading-scene #moment{top:43%}
+ .reading-scene #moment h1.long{font-size:clamp(26px,2.27vw,33px)}
+ .reading-scene #moment p{line-height:1.7}
+ .reading-scene .heroactions{margin-top:21px}
+ .reading-scene .sourceLine{margin-top:15px}
+ .reading-scene .heroactions .gold{flex:none}
+}
+@media(min-width:760px) and (max-height:830px){
+ .reading-scene #moment{top:43%}
+ .reading-scene #moment h1{font-size:32px}
+ .reading-scene #moment h1.long{font-size:27px}
+ .reading-scene .heroactions{margin-top:14px}
+ .reading-scene .sourceLine{margin-top:12px}
+ .reading-scene #moment p{line-height:1.62}
+}

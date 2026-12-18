@@ -120,6 +120,23 @@ function openRegular(file, limit = Infinity) {
   }
 }
 
+export function fileBytes(file, limit = TEXT_LIMIT) {
+  const { fd, size } = openRegular(file, limit);
+  try {
+    const bytes = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const count = readSync(fd, bytes, offset, size - offset);
+      if (!count) fail(409, 'File changed during preview.');
+      offset += count;
+    }
+    if (fstatSync(fd).size !== size) fail(409, 'File changed during preview.');
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function fileText(file, limit = TEXT_LIMIT, range) {
   const { fd, size } = openRegular(file, range ? Infinity : limit);
   try {

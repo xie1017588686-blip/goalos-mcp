@@ -65,6 +65,9 @@ test('workspace init supports dry-run, scaffold, custom JSON layout bind, extraP
   assert.equal(created.status, 'initialized');
   assert.equal(created.created_files.length, 4);
   assert.ok(created.starter_scope);
+  const zhBrief = readFileSync(created.created_files.find(file => file.endsWith('需求说明.md')), 'utf8');
+  assert.match(zhBrief, /约定场景.*可观察的结果和验证依据/);
+  assert.match(zhBrief, /当版原件.*待验/);
   assert.equal(existsSync(cfgPath), true);
 
   const loaded = loadConfig(cfgPath);
@@ -128,6 +131,10 @@ test('workspace init supports dry-run, scaffold, custom JSON layout bind, extraP
   const scaffolded = createTaskScaffold(ctx.config, { project: 'alpha', task: 'sprint-2', goal: 'Ship v2', authorize: true });
   assert.equal(scaffolded.status, 'created');
   assert.equal(scaffolded.authorized, true);
+  const enBrief = readFileSync(path.join(customWs, 'alpha', 'my-tasks', 'sprint-2', 'brief.md'), 'utf8');
+  assert.match(enBrief, /Ship v2[\s\S]*actual use case.*observable result and evidence/);
+  assert.match(enBrief, /current deliverable.*pending/);
+  assert.ok(enBrief.includes('log.md') && enBrief.includes('chat.md'));
   assert.equal(existsSync(path.join(customWs, 'alpha', 'my-tasks', 'sprint-2', 'chat.md')), true);
   assert.equal(existsSync(path.join(customWs, 'alpha', 'my-tasks', 'sprint-2', 'log.md')), true);
 
@@ -202,6 +209,8 @@ test('three-tier skills and scoped verified learnings inject into workers while 
   recordLearning(ctx, { ...baseLesson, scope: taskB.scope, scope_level: 'task', role: 'executor', pattern: 'TASK_B_PRIVATE', verified_status: 'verified' });
   recordLearning(ctx, { ...baseLesson, scope: taskA.scope, scope_level: 'project', role: 'executor', pattern: 'STILL_UNVERIFIED', verified_status: 'unverified' });
 
+  assert.deepEqual(readHandoff(ctx, { scope: taskA.scope }).learnings, []);
+  writeFileSync(path.join(wsDir, 'proj', 'docs', 'tasks', 'task-a', 'brief.md'), 'During verification, inspect outputs.');
   // Handoff on task-a exposes verified lessons scoped properly
   const handoffA = readHandoff(ctx, { scope: taskA.scope });
   const handoffPatterns = handoffA.learnings.map(l => l.pattern);
@@ -212,7 +221,7 @@ test('three-tier skills and scoped verified learnings inject into workers while 
   assert.equal(handoffPatterns.includes('STILL_UNVERIFIED'), false);
 
   // Dispatch worker on task-a and check prompt log contains skills + scoped verified lessons only
-  const worker = dispatchWorker(ctx, { scope: taskA.scope, name: 'dev', engine: 'echo', prompt: 'Do task A' });
+  const worker = dispatchWorker(ctx, { scope: taskA.scope, name: 'dev', engine: 'echo', prompt: 'Do task A during verification' });
   for (let i = 0; i < 80 && ctx.activeProcesses.size > 0; i++) await delay(25);
   const log = readFileSync(worker.log_path, 'utf8');
   assert.match(log, /--- Role Skill ---/);
@@ -224,6 +233,19 @@ test('three-tier skills and scoped verified learnings inject into workers while 
   assert.match(log, /TASK_A_ONLY/);
   assert.doesNotMatch(log, /TASK_B_PRIVATE/);
   assert.doesNotMatch(log, /STILL_UNVERIFIED/);
+
+  assert.match(log, /When: During verification .*Limits: Always/);
+  const references = id => JSON.parse(ctx.db.prepare('SELECT prompt_lessons FROM workers WHERE worker_id=?').get(id).prompt_lessons);
+  assert.deepEqual(references(worker.worker_id), handoffA.learnings.map(({id, updated_at}) => ({id, updated_at})));
+  ctx.config.autoLearn.maxInject = 0;
+  assert.deepEqual(readHandoff(ctx, { scope: taskA.scope }).learnings, []);
+  ctx.config.autoLearn.maxInject = 8;
+  recordLearning(ctx, { ...baseLesson, scope: taskA.scope, pattern: 'board_post submission',
+    when_it_happens: 'artifact_path submission', verified_status: 'verified' });
+  const unrelated = dispatchWorker(ctx, { scope: taskA.scope, name: 'dev', engine: 'echo', prompt: 'Do task A' });
+  for (let i = 0; i < 80 && ctx.activeProcesses.size > 0; i++) await delay(25);
+  assert.deepEqual(references(unrelated.worker_id), []);
+  assert.doesNotMatch(readFileSync(unrelated.log_path, 'utf8'), /--- Verified Lessons ---/);
 
   // diskScope cleanup_scan & cleanup_stage work identically to registered projects
   ensureRuntimeLayout(ctx.config, taskA.project_id);
@@ -296,7 +318,8 @@ if (mode === 'none') {
   const woken = await waitBoard(ctx, { scope: task.scope, since: posted.head_seq, timeout_sec: 5, poll_ms: 50 });
   assert.equal(woken.status, 'learning_review_ready');
   assert.equal(woken.pending_learning_reviews.count, 1);
-  assert.match(woken.pending_learning_reviews.instruction, /绝不中断当前任务主线/);
+  assert.match(woken.pending_learning_reviews.instruction, /留到验收或复盘/);
+  assert.match(woken.pending_learning_reviews.instruction, /明确决定后调用 learning_review/);
   const cand = woken.pending_learning_reviews.items[0];
   assert.equal(cand.pattern, '交付前打开真实产物核对全部字段');
   assert.equal(cand.suggested_scope, 'project');
@@ -304,9 +327,17 @@ if (mode === 'none') {
   // Verify candidate is NOT silently inserted into verified learnings before human approval!
   assert.equal(queryLearning(ctx, { scope: task.scope }).count, 0);
 
-  // 2. MCP stdio controller call automatically carries pending_learning_reviews until reviewed
+  // 2. A new controller can still recover the draft. Routine reads don't replay it.
+  const request = (id, name, args = {}) => ({
+    jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: { scope: task.scope, ...args } },
+  });
   const mcpReq = [
-    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'handoff', arguments: { scope: task.scope } } },
+    request(1, 'handoff'),
+    request(2, 'claim_controller', { engine: 'test' }),
+    request(3, 'board_read'),
+    request(4, 'handoff', { document: task.board_file }),
+    request(5, 'return_receipts'),
+    request(6, 'handoff'),
   ];
   const cli = spawnSync(process.execPath, [...process.execArgv, cliPath, '--config', cfgPath, '--controller'], {
     input: mcpReq.map(r => JSON.stringify(r)).join('\n') + '\n',
@@ -315,9 +346,17 @@ if (mode === 'none') {
     windowsHide: true,
   });
   assert.equal(cli.status, 0, cli.stderr);
-  const mcpReply = JSON.parse(JSON.parse(cli.stdout.trim()).result.content[0].text);
-  assert.equal(mcpReply.pending_learning_reviews.count, 1);
-  assert.match(mcpReply.pending_learning_reviews.instruction, /顺便向用户发起一个简洁提问/);
+  const [received, takeover, boardRead, document, receipts, reopened] = cli.stdout.trim().split(/\r?\n/).map(line => {
+    const { result } = JSON.parse(line);
+    assert.equal(result.isError, undefined, line);
+    return JSON.parse(result.content[0].text);
+  });
+  for (const view of [received, takeover, reopened]) {
+    assert.equal(view.pending_learning_reviews.items[0].candidate_id, cand.candidate_id);
+    assert.equal(view.pending_learning_reviews.instruction, woken.pending_learning_reviews.instruction);
+  }
+  for (const view of [boardRead, document, receipts]) assert.equal(view.pending_learning_reviews, undefined);
+  assert.equal(queryLearning(ctx, { scope: task.scope }).count, 0);
 
   // 3. Workbench UI Learning API + visual toggles (idleObserver + enabled) + review action
   const { server, url } = await createUiServer(ctx, { port: 0 });

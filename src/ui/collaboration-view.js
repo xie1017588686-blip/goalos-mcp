@@ -17,6 +17,8 @@ const eventNames = {
 const phaseNames = { working: ['推进中','In progress'], waiting: ['等待','Waiting'], blocked: ['遇阻','Blocked'],
   recovered: ['已恢复','Recovered'], review: ['待审阅','Ready for review'] };
 const runtimeNames = {
+  received:['已收件 · 待验收','Received · awaiting review'], reopened:['已重开','Reopened'],
+  partial_delivery:['部分已交稿','Partially submitted'], recheck:['原件待复验','Recheck file'],
   running:['执行中','Working'], queued:['排队','Queued'], ended:['进程已结束','Process ended'],
   recorded:['已登记','On record'], ack:['已签收','Acknowledged'], accepted:['已验收','Accepted'],
   submitted:['待验收','Awaiting review'], blocked:['遇阻','Blocked'], stopped:['已停止','Stopped'],
@@ -221,7 +223,7 @@ export function collaborationView(root, { openDocument, readOnly, designate }) {
     const stateFor = actor => {
       if (blocked.has(actor.id)) return 'blocked';
       const run = latestRun(actor);
-      return run?.state === 'completed' ? 'ended' : run?.state ?? actor.runtime;
+      return run?.state === 'completed' ? actor.runtime ?? 'ended' : run?.state ?? actor.runtime;
     };
     const inspect = people.find(actor => actor.id === inspectedMember);
     if (inspect) {

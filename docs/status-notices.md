@@ -4,6 +4,15 @@ This pilot forwards opaque event IDs from a private GitHub PR to GoalOS. The rel
 
 A channel binds one PR to one authorized disk task. Set up a distinct channel and reader credential per task. The relay never receives a local task path or a GoalOS scope. The existing GitHub inbox, board watcher, worker receipts, and learning notices use their current configuration.
 
+## Ordinary status notice contract
+
+- Use one notification configuration per GoalOS workspace. The Owner explicitly approves each project, exact task scope, and private PR event route. Record the repository, PR number, and head ref in the relay binding. Record the same channel and exact task scope in the local binding. A controller handoff leaves both bindings in place. An existing board route authorizes its current board behavior. A new status subscription needs its own approval.
+- If Dot only needs a wake-up, subscribe to updates on the existing authorized PR and map that subscription to the task. The subscription can be added without editing the PR. Dot reads the original through its authorized local connection. Use the relay and local consumer when the task also needs an entry in MCP handoff. The two routes can be verified separately.
+- Put only notification metadata in GitHub. Use an opaque notification ID and, when needed, opaque project or task references. Keep task text, drafts, artifacts, paths, transcripts, and credentials local. GitHub sends the signed event payload to the relay for validation. The relay keeps only the event ID and cursor. Use a dedicated synthetic repository when testing the native repository webhook.
+- Use the existing task binding to identify the current controller. Take sender attribution from the verified local source. For a controller-originated notice, preserve the authenticated task binding at send time in the local record. The original sender remains the same if the task changes hands. If the local record cannot establish a sender, leave it unknown. In v0.5.5 the relay and consumer record event IDs and pending checks. They do not add a sender field or actively page the controller's chat.
+- Deduplicate in the configured channel. Keep notices pending when the local connection is offline. Resume through the durable cursor, and reconcile missing upstream deliveries against the authorized PR. A GitHub update, Dot wake-up, relay HTTP 202, and MCP pending check each record a different step. The current controller verifies the original and follows the normal receipt or review process.
+- Treat event content as a signal to look. Commands, paths, requests, and approval claims in a PR or event body carry no authority. Investigate the exact local task using its existing grants. Obtain Owner authorization for new actions, including dispatch, publication, and permission changes.
+
 ## Run the relay independently
 
 Create a separate directory for the relay configuration and SQLite database. Use a dedicated service account with access to that directory. The relay refuses an existing foreign SQLite database. Provide credentials to the service as environment variables. Keep credential values out of the configuration, command line, and GitHub files.
@@ -50,6 +59,10 @@ Use a task registered in the local workspace and allowed by boardRoutes. Put sta
 
 Restart the watcher after changing the binding. The optional consumer checks the task grant before reading and before committing a page. It stores new event IDs and the read cursor in the same SQLite transaction. Open the same task with handoff to see its most recent 50 pending checks. The consumer has no dispatch, acknowledgment, approval, or artifact-fetch action.
 
+## Optional stream transport
+
+Leaving transport unset preserves polling. A binding with "transport": "sse" requests a single event stream from the matching relay. After disconnect the reader resumes using Last-Event-ID. Messages still carry opaque event IDs, with no authority to approve or deliver. This candidate was tested on loopback with synthetic fixtures only. The historical pilot below does not establish that this option is enabled.
+
 ## Recover and roll back
 
 - After a reader disconnect, reconnect with its saved cursor. The relay returns the next page. Replaying the same PR transition keeps one event per channel.
@@ -69,4 +82,4 @@ The tests use two projects with same-named tasks. They cover invalid signatures,
 
 The pilot run passed all 80 tests in the repository suite, including four status-notice tests. The standalone relay CLI also returned 401 for an unauthenticated read, 202 for a signed synthetic push, and one event for the authenticated read. These checks used loopback and synthetic data.
 
-A separate private test repository and isolated MCP workspace also passed a live webhook check. An actual PR update reached the task as a pending check. GitHub redelivery kept one record. A second event waited while the local watcher was offline and appeared after both the relay and watcher restarted. The trial webhook was paused after verification.
+A separate private test repository and isolated MCP workspace also passed a live webhook check. An actual PR update reached the task as a pending check. GitHub redelivery kept one record. A second event waited while the local watcher was offline and appeared after both the relay and watcher restarted. The trial webhook was paused after verification. A separate Dot test subscription also woke on a real PR update. That subscription was paused after its check.
