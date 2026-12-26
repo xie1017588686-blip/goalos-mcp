@@ -17,17 +17,18 @@ export function statusNoticeBindings(config, env = process.env) {
   if (!Array.isArray(config.bindings) || !config.bindings.length) throw new Error('A status notice binding is required.');
   const channels = new Set();
   const scopes = new Set();
-  return config.bindings.map(({ channel, scope, url, tokenEnv }) => {
+  return config.bindings.map(({ channel, scope, url, tokenEnv, transport }) => {
     const relay = new URL(url);
     if (typeof channel !== 'string' || !noticeChannel.test(channel) || !diskScope(scope)
         || channels.has(channel) || scopes.has(scope)
+        || (transport !== undefined && transport !== 'sse')
         || relay.username || relay.password || relay.pathname !== '/' || relay.search || relay.hash
         || (relay.protocol !== 'https:' && !(relay.protocol === 'http:' && relay.hostname === '127.0.0.1'))) {
       throw new Error('Invalid status notice binding.');
     }
     channels.add(channel);
     scopes.add(scope);
-    return { channel, scope, origin: relay.origin, token: noticeCredential(env, tokenEnv) };
+    return { channel, scope, origin: relay.origin, token: noticeCredential(env, tokenEnv), ...(transport && {transport}) };
   });
 }
 
@@ -97,14 +98,88 @@ export async function pullStatusNotices(ctx, binding, {
 
   const bytes = response.body && await readNoticeBytes(response.body, 16 * 1024);
   if (!bytes) throw new Error('status_notice_invalid_page');
-  const page = JSON.parse(bytes.toString('utf8'));
+  const page = parseNoticePage(bytes.toString('utf8'), after);
+  if (!ctx.db.isOpen || !owns()) return 0;
+  validateScopeGrant(ctx, binding.scope);
+  return saveNotices(ctx, binding, current, page);
+}
+
+function parseNoticePage(raw, after) {
+  const page = JSON.parse(raw);
   if (typeof page?.feed_id !== 'string' || !feedId.test(page.feed_id) || !Array.isArray(page.events)
       || page.events.length > noticePageSize || page.next_cursor !== after + page.events.length
       || page.events.some(id => typeof id !== 'string' || !noticeId.test(id))
       || new Set(page.events).size !== page.events.length) throw new Error('status_notice_invalid_page');
-  if (!ctx.db.isOpen || !owns()) return 0;
+  return page;
+}
+
+async function subscribeStatusNotices(ctx, binding, owns, stopped, onConnected) {
+  if (!owns()) return;
   validateScopeGrant(ctx, binding.scope);
-  return saveNotices(ctx, binding, current, page);
+  let current = cursorFor(ctx, binding.channel);
+  if (!sameBinding(current, binding)) throw new Error('status_notice_feed_changed');
+  let cursor = current?.cursor ?? 0;
+  const url = new URL('/notices/' + binding.channel, binding.origin);
+  const stream = new AbortController();
+  const signal = AbortSignal.any([stopped, stream.signal]);
+  let watchdog;
+  function expectBytes(delayMs) {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(() => stream.abort(), delayMs);
+  }
+  expectBytes(20_000);
+  try {
+    const response = await fetch(url, {
+      headers: {
+        Authorization: 'Bearer ' + binding.token,
+        Accept: 'text/event-stream',
+        'Last-Event-ID': String(cursor),
+      },
+      redirect: 'error',
+      signal,
+    });
+    if (!response.ok || !response.body || !/^text\/event-stream(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
+      await response.body?.cancel();
+      throw new Error(response.status === 409 ? 'status_notice_cursor_conflict' : 'status_notice_relay_unavailable');
+    }
+
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let pending = '';
+    let connected = false;
+    const frameLimit = 16 * 1024;
+    for await (const bytes of response.body) {
+      if (!owns()) return;
+      expectBytes(35_000);
+      pending += decoder.decode(bytes, { stream: true });
+      for (let end; (end = pending.indexOf('\n\n')) !== -1;) {
+        if (end > frameLimit) throw new Error('status_notice_invalid_page');
+        const frame = pending.slice(0, end);
+        pending = pending.slice(end + 2);
+        if (frame === ': keepalive') continue;
+        const match = /^id: (0|[1-9]\d*)\ndata: ([^\n]+)$/.exec(frame);
+        if (!match) throw new Error('status_notice_invalid_page');
+        const page = parseNoticePage(match[2], cursor);
+        if (String(page.next_cursor) !== match[1] || (!connected && page.events.length)) {
+          throw new Error('status_notice_invalid_page');
+        }
+        if (!owns()) return;
+        validateScopeGrant(ctx, binding.scope);
+        saveNotices(ctx, binding, current, page);
+        current = cursorFor(ctx, binding.channel);
+        if (current.cursor !== page.next_cursor) throw new Error('status_notice_cursor_conflict');
+        cursor = current.cursor;
+        if (!connected) {
+          connected = true;
+          onConnected();
+        }
+      }
+      if (pending.length > frameLimit) throw new Error('status_notice_invalid_page');
+    }
+  } finally {
+    clearTimeout(watchdog);
+    stream.abort();
+  }
+  if (owns()) throw new Error('status_notice_relay_unavailable');
 }
 
 export function readStatusNotices(ctx, scope) {
@@ -137,7 +212,14 @@ export function startStatusNoticeConsumer(ctx, owns, report = console.error) {
     while (active()) {
       let state = 'online';
       try {
-        await pullStatusNotices(ctx, binding, { owns: active, signal: controller.signal, wait: true });
+        if (binding.transport === 'sse') {
+          await subscribeStatusNotices(ctx, binding, active, controller.signal, () => {
+            if (previous !== 'online') report({ transport: 'status_notices', channel: binding.channel, state: 'online', connection: 'sse' });
+            previous = 'online';
+          });
+        } else {
+          await pullStatusNotices(ctx, binding, { owns: active, signal: controller.signal, wait: true });
+        }
       } catch (error) {
         state = [
           'status_notice_feed_changed', 'status_notice_cursor_conflict',

@@ -65,6 +65,7 @@ export function createNoticeRelay({ config, databasePath, env = process.env }) {
   const { channels, routes } = selectChannels(config, env, secret);
   const db = new DatabaseSync(databasePath);
   const waiters = new Map();
+  const streams = new Map();
   try {
     const applicationId = db.prepare('PRAGMA application_id').get().application_id;
     const existing = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get();
@@ -87,6 +88,7 @@ export function createNoticeRelay({ config, databasePath, env = process.env }) {
       if (row.route_hash !== routeHash) throw new Error('A notice channel cannot be rebound to another PR.');
       binding.feedId = row.feed_id;
       waiters.set(binding.channel, new Set());
+      streams.set(binding.channel, new Set());
     }
   } catch (error) {
     db.close();
@@ -109,12 +111,58 @@ export function createNoticeRelay({ config, databasePath, env = process.env }) {
       }
       if (!duplicate) add.run(channel, after + 1, eventId);
       db.exec('COMMIT');
-      if (!duplicate) for (const finish of waiters.get(channel)) finish();
+      if (!duplicate) {
+        for (const finish of waiters.get(channel)) finish();
+        for (const pump of streams.get(channel)) pump();
+      }
       return true;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  function serveEventStream(res, binding, after) {
+    const consumers = streams.get(binding.channel);
+    if (consumers.size >= 4) return send(res, 429);
+    let cursor = after;
+    let blocked = false;
+
+    function writePage(events) {
+      cursor += events.length;
+      const frame = JSON.stringify({feed_id: binding.feedId, next_cursor: cursor, events});
+      blocked = !res.write('id: ' + cursor + '\ndata: ' + frame + '\n\n');
+    }
+
+    function pump() {
+      try {
+        while (!blocked && !res.destroyed) {
+          const rows = page.all(binding.channel, cursor, noticePageSize);
+          if (!rows.length) return;
+          writePage(rows.map(row => row.event_id));
+        }
+      } catch { res.destroy(); }
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+    });
+    const keepAlive = setInterval(() => {
+      if (!blocked && !res.destroyed) blocked = !res.write(': keepalive\n\n');
+    }, 10_000);
+    res.on('close', () => {
+      clearInterval(keepAlive);
+      consumers.delete(pump);
+    });
+    res.on('drain', () => {
+      blocked = false;
+      pump();
+    });
+    consumers.add(pump);
+    writePage([]);
+    pump();
   }
 
   async function handle(req, res) {
@@ -133,10 +181,12 @@ export function createNoticeRelay({ config, databasePath, env = process.env }) {
     const binding = channels.get(url.pathname.slice('/notices/'.length));
     const auth = /^Bearer ([\x21-\x7e]{32,256})$/.exec(req.headers.authorization ?? '');
     if (!binding || !auth || !timingSafeEqual(binding.tokenHash, digest(auth[1]))) return send(res, 401);
-    const rawAfter = url.searchParams.get('after');
+    const sse = req.headers.accept === 'text/event-stream';
+    const rawAfter = sse ? req.headers['last-event-id'] ?? '0' : url.searchParams.get('after');
     const after = Number(rawAfter);
     if (rawAfter === null || !/^(0|[1-9]\d*)$/.test(rawAfter) || !Number.isSafeInteger(after)) return send(res, 400);
     if (after > tail.get(binding.channel).n) return send(res, 409);
+    if (sse) return serveEventStream(res, binding, after);
 
     let rows = page.all(binding.channel, after, noticePageSize);
     if (!rows.length && url.searchParams.get('wait') === '1') {

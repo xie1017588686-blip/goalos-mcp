@@ -1,11 +1,26 @@
 {
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "goalos-mcp",
-  "displayName": "GoalOS MCP Workbench",
-  "version": "0.5.5",
-  "description": "Model-agnostic GoalOS MCP workbench with controller handoff, shared board, worker dispatch, structured learnings, and safe cleanup.",
-  "suggestedPrompts": [
-    "Take over as controller for my project scope using goalos-controller",
-    "Read shared board updates and active workers",
-    "Query lessons learned before dispatching a worker"
-  ]
+  "version": "2.4.0",
+  "description": "GlowOS local workspace for MCP clients and people. Trace goals and changes, check decisions, and resume work with original sources. Includes the classic GoalOS board.",
+  "license": "LicenseRef-MITNC-1.0",
+  "repository": "https://github.com/xie1017588686-blip/goalos-mcp",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "GlowOS",
+        "shortDescription": "Keep decisions and work in one local library.",
+        "developerName": "GoalOS Contributors",
+        "category": "Productivity",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "Resume this work using the current goal and original sources.",
+          "Show what changed since the last handoff."
+        ]
+      }
+    }
+  }
 }

@@ -45,6 +45,8 @@ function processRecords(text) {
     if (signed) {
       entry = { time: signed[1], author: signed[2], text: '' };
       rows.push(entry);
+    } else if (entry && !entry.text && line === '<!-- goalos:actor worker -->') {
+      entry.worker = true;
     } else if (entry && !entry.text && !entry.phase && /^<!-- goalos:phase (update|working|waiting|blocked|recovered|review) -->$/.test(line)) {
       entry.phase = line.split(' ')[2];
     } else if (entry) entry.text += '\n' + line;

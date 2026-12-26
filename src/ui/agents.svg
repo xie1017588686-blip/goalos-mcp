@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 64">
+ <defs>
+  <linearGradient id="visor" x2=".2" y2="1"><stop stop-color="#383958"/><stop offset="1" stop-color="#161932"/></linearGradient>
+  <linearGradient id="shell" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e8efff"/></linearGradient>
+  <g id="bot">
+   <path d="M0 0H64V64H0Z" fill="currentColor" opacity=".16"/>
+   <path d="M11 65Q12 50 32 50T53 65" fill="currentColor"/>
+   <rect x="5" y="26" width="54" height="17" rx="7" fill="currentColor"/>
+   <rect x="10" y="14" width="44" height="38" rx="16" fill="url(#shell)" stroke="currentColor" stroke-width="2.5"/>
+   <rect x="13.5" y="22" width="37" height="24" rx="11" fill="url(#visor)"/>
+   <path stroke="#fbffff" stroke-linecap="round" stroke-width="5" d="M24 32v5M40 32v5"/>
+  </g>
+  <g id="lead"><path d="M32 14V8" stroke="currentColor" stroke-width="3"/><circle cx="32" cy="7" r="4" fill="currentColor"/><use href="#bot"/></g>
+  <g id="cat"><path d="M10 27V8L27 16M54 27V8L37 16" fill="currentColor"/><use href="#bot"/></g>
+  <g id="audio"><path d="M6 32C6 -1 58 -1 58 32" stroke="currentColor" stroke-width="4" fill="none"/><use href="#bot"/></g>
+ </defs>
+ <use href="#lead" color="#5952ee"/><use x="64" href="#cat" color="#ec9044"/><use x="128" href="#audio" color="#119e88"/><use x="192" href="#lead" color="#3986ed"/><use x="256" href="#cat" color="#b25ad5"/><use x="320" href="#audio" color="#d86286"/><use x="384" href="#cat" color="#268ac2"/><use x="448" href="#lead" color="#e57b52"/><use x="512" href="#audio" color="#3089d1"/><use x="576" href="#cat" color="#0ca68d"/>
+</svg>

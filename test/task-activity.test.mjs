@@ -144,6 +144,7 @@ test('a later controller plan supersedes the old list without inheriting prior r
   appendFileSync(board, '\n2026-01-02T00:00:05Z · controller\n验收｜通过｜《draft.md》');
   result = read();
   assert.equal(result.checklistSteps[0].state, 'accepted');
+  assert.equal(result.checklistSteps[0].integrity, 'untracked');
   assert.equal(result.completion.completed, 1);
   assert.equal(result.checklistSteps[0].evidence.source, '留言板.md');
   appendFileSync(process, '\n2026-01-02T00:00:06Z · controller\n## 当前计划\n- 先看转面\n- 再看表情');

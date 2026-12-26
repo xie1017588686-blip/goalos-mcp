@@ -1,78 +1,76 @@
-# GoalOS MCP
+# GlowOS 2.4.0
 
-[简体中文](README.md)
+**Resume from the last unresolved question.** Keep observations, exceptions and follow-up questions close to their evidence. Review long projects in revision-bound pages. New releases inherit checks, independent trials stay separate, and a corrected observation can reopen a completed item.
 
-A local Markdown workbench for MCP clients and human readers. Workers acknowledge assignments and submit files on the original board. The overview links each delivery to its receipts and review. The collaboration graph follows actual addressed messages.
+[Milestones](docs/glow-milestones.md) · [Batch handoff](docs/glow-brief-pages.md) · [Input review](docs/glow-long-intake.md) · [Capability checks](docs/glow-capabilities.md) · [English walkthrough](docs/glow-resume.md)
 
-## Start
+Small, unfrozen texts restored at their registered path can reopen after a full byte count and SHA-256 check. The reader reports this verification for the current read. The original identity change remains visible as `moved` in `portfolio` with `inspect`.
 
-Requires Node.js 22.5 or newer. No external npm dependencies. Choose either initialization path to create `~/.goalos/config.json` (both support `--dry-run` preview):
+For a long document, pass the source's work, document, sha256, offset and limit to open_document. Check sourceScan in search for unread documents. A page starting after zero skips earlier context even if it reaches the end. Use open_record for pending restrictions and for repeated conclusions whose shared basis has changed.
+
+[中文](README.md) · [Handoff protocol](docs/glow-receiving.md) · [Build and rollback](docs/glow-release.md) · [License](LICENSE)
+
+**Share a finding before a decision.** [Team learning](docs/glow-team.md) delivers a scoped reference for the receiving project to evaluate independently. Check what actually changed, retain counterexamples and resume interrupted six-hour rounds. A running client can see due work. The package does not install a background scheduler.
+
+**Open the work in a new conversation.** People read the actual work, compare versions and leave feedback in a local interface. MCP clients follow the same goals, changes and evidence. Files stay in their original folders. Selected working records live in SQLite.
+
+Imagine a visitor asking for more signs. The goal is to find a pickup desk using a ticket. If the ticket numbers disagree with the posted signs, the next person can see the original request, the test and the reason for changing the plan.
+
+## Try it locally
+
+Use Node.js 24. No account, package install or external database is required. Try the isolated checks first.
 
 ```sh
-# Option 1: scaffold default workspace folders, starter task, and auto-detect local engines
-node --experimental-sqlite bin/goalos-mcp.mjs init --dir ./GoalOS-Workspace --lang en
-
-# Option 2: bind an existing workspace directory without creating starter folders
-node --experimental-sqlite bin/goalos-mcp.mjs init --bind /path/to/your/workspace --lang en --task-dir docs/tasks
-
-# Scaffold a new task following your configured layout
-node --experimental-sqlite bin/goalos-mcp.mjs new-task starter-project next-task --authorize
+node --no-warnings --test test/glow-delivery.test.mjs test/glow-objective.test.mjs test/glow-long-input.test.mjs
 ```
 
-Directory conventions (`layout.taskDirs`, `layout.files`, `layout.ignoreDirs`), external project mounts (`extraProjects`), three-tier Skills (`skills`), and async auto-learning (`autoLearn`) are all JSON-configurable in `~/.goalos/config.json`. [Example config](templates/goalos.config.example.json)
+Replace the last path below with an existing workspace. Choose a separate, private data folder outside the repository. Run the first command once.
 
-The browser workbench includes a **Learnings** tab with live toggles (auto closed-loop learning, optional background idle delta scan, engine selection, and one-click manual review), a pending-review queue, verified lessons library, and recent run logs. Background learning runs asynchronously and surfaces candidates to the controller for non-interrupting user confirmation before activating by scope (`task` / `project` / `common`). [Controller skill](skills/goalos-controller/SKILL.md) · [Executor skill](skills/goalos-executor/SKILL.md) · [Verifier skill](skills/goalos-verifier/SKILL.md) · [Workbench skill](skills/goalos-workbench/SKILL.md)
+```sh
+node bin/glow.mjs init --home ../GlowOS-data --root ../my-workspace
+node bin/glow.mjs ui --home ../GlowOS-data --open
+```
 
-Register this command with your MCP client, replacing the executable path with the actual absolute path:
+The interface is in Chinese. Open 项目 (Projects), select your work, use 记一笔 to write a goal, then open 查看接续摘要 to check the handoff. Ask a client connected to the same library to inspect it, record a correction, and check the change from the UI.
+
+## Connect an MCP client
+
+For an installed desktop build run `node /absolute/path/to/GlowOS/launch.mjs mcp`. For a source checkout set absolute paths in your client as follows.
 
 ```json
 {
   "mcpServers": {
-    "goalos-mcp": {
+    "glowos": {
       "command": "node",
-      "args": ["--experimental-sqlite", "/absolute/path/to/goalos-mcp/bin/goalos-mcp.mjs", "--controller", "--ui", "--port", "0"]
+      "args": ["--no-warnings", "/absolute/path/to/bin/glow.mjs", "mcp", "--home", "/absolute/path/to/GlowOS-data"]
     }
   }
 }
 ```
 
-Use `handoff` to find a task by keyword and call `workbench_url` with its returned `scope` to open it in the browser. The MCP session and browser server share a process, files, and runtime. Port 0 selects a free local port for each host. MCP uses stdout; the listening address is also printed on stderr. Pass `--config <path>` or set `GOALOS_CONFIG` for a different configuration.
+The optional plugin expects the absolute path of an initialized library in the server environment variable `GLOWOS_HOME`. Use one entry per library. Merge the relevant guidance from the [workspace template](templates/workspace-context/AGENTS.md) into your own instructions. Handoff and turn matching depend on trusted session metadata from the host. An MCP server alone does not give a client access to prior chat history.
 
-Start MCP without flags for read-only tools. Run `npm run ui -- --read-only` for a standalone read-only preview.
+## What to check
 
-## Dispatch and review
+| Situation | Behavior |
+| --- | --- |
+| A project is named halfway through a long request | `compose` checks the full submitted text for names. Historical search is bounded. Check later pages against the first input digest. |
+| An old summary contradicts the task | `brief` separates the recorded goal, project reference, historical pointers and input coverage. |
+| A client drops the tail of a long response | Read `stepCheck` first. Recover through `read_step`. Acknowledgement is separate from acceptance. |
+| A plausible plan no longer helps | `weigh_step` captures alternatives, falsifying observations and the actual change. New evidence can reopen a choice. |
+| Feedback arrives after a handoff | The current owner reviews it on the same work. A read-only review leaves ownership intact. |
+| You want to see what changed | Open the [work and feedback](docs/glow-portfolio.md) at a particular version and position. |
 
-A task-directory-only grant also allows follow-ups to seats actually dispatched in that task. A follow-up waits for an active run and resumes its recorded Codex session when available. Running boards and watchers reload task grants and revocations.
+The model interprets language. GlowOS preserves evidence and exposes gaps. It cannot guarantee comprehension, determine that a claim is true or train a model in the background. See [input provenance](docs/glow-turn-source.md) and [decision checks](docs/glow-judgment.md).
 
-Discovery reads files. To enable delivery, register an installed local engine under `engines` and authorize a task and seat under `boardRoutes`, for example:
+## Privacy, builds and compatibility
 
-```json
-{"taskDirectory":"example/docs/tasks/review","seat":"editor","engine":"codex"}
-```
+Back up the private data folder together with original files. Optional local hooks do not archive entire conversations by default. An external MCP client can send retrieved excerpts to its model provider. Review that client's data policy before connecting private material.
 
-A writable disk workbench starts the local watcher. Use `board_post` to post a single-line assignment beginning with `@editor`. Workers acknowledge and return their output on the original board. Record progress in the original process file with `record_progress`. The watcher baselines old lines on first start and deduplicates identical deliveries to a seat within a task. Inspect the original receipt when a dispatch outcome is uncertain. Engines run as the operating system user; configure the engine's own sandbox as needed.
+[Build from a committed Git checkout](docs/glow-release.md). Use `node launch.mjs doctor` to inspect an installation and `node launch.mjs rollback` to switch to an available previous version. Reconnect clients after a program change. Rollback changes the active program and leaves later data and external actions intact.
 
-A brief may declare `Deliverable | editor | draft.md | review | First draft`. A signed `Review | accepted | draft.md` and the file on disk establish acceptance. Filter the overview by member or select **Show overview** on the graph to watch progress and messages together.
+Run the full Node suite with `node --no-warnings --test --test-concurrency=3 "test/*.test.mjs"` in an ordinary writable temporary environment. Windows transport tests require Windows, PowerShell 7 and Windows Script Host. The [classic board](CLASSIC.en.md) remains available through `node bin/goalos-mcp.mjs --controller --focus`.
 
-Configured legacy projects also support document editing, galleries, lessons, and cleanup; run `npm run demo-ui` for an isolated preview of that mode. [Controller skill](skills/goalos-controller/SKILL.md) · [Workbench skill](skills/goalos-workbench/SKILL.md)
+## License
 
-### Optional Codex chat notifications
-
-Enable `GOALOS_CODEX_QUEUE=1` for the controller MCP, allow the launcher to pass `CODEX_THREAD_ID` and `GOALOS_WORKER_RETURN_PROOF` through the Codex server's `env_vars`, and make the native `codex` executable available. GoalOS generates the worker proof per launch. Claim the task from the controller chat before dispatch. Complete the one-time pairing command returned by the interactive MCP in the claiming chat’s own shell. A nested MCP process may inherit an outer chat ID. A verified submission is routed to the task’s current registered controller, including after a takeover, and can arrive after its current turn finishes. A queue acknowledgment, a controller receipt, and a review decision are recorded separately.
-
-With the board watcher running, new learning drafts use the same chat queue. The watcher looks up the current controller for the task, so a draft that completes after a handoff reaches the successor. A draft waits while the task has no valid chat binding. If the queue result is uncertain, check the target chat before retrying. Drafts created before the upgrade remain available in the Learning tab.
-
-## Optional GitHub transport
-
-Disabled by default until a binding file is placed beside `~/.goalos/config.json`. To sync external messages or signed review increments into a local task, bring your own private GitHub repository as a message hub, sign in locally with `gh auth login`, and add `github-messaging.json` (allowlisted message inbox + immutable receipts) or `github-review.json` (Ed25519-signed append-only review log).
-
-The local watcher only polls, verifies, indexes into SQLite (surfaced in `handoff`), and publishes receipts back to GitHub; remote messages never trigger dispatches or shell commands. The remote producer (an external agent with GitHub access, reviewer script, or CI workflow) is configured separately by the operator. [Setup & protocol guide](docs/github-messaging.md) · [Message binding template](templates/github-messaging.example.json) · [Review log template](templates/github-review.example.json)
-
-## Verify
-
-```sh
-npm test
-npm run demo-ui -- --smoke
-```
-
-[MIT license](LICENSE)
+This version uses [MIT + NO CLAUDE (MITNC-1.0)](LICENSE), identified as `LicenseRef-MITNC-1.0`. It includes restrictions for Anthropic and related parties. Ordinary cloud hosting is not excluded merely because it runs in the cloud. Read the full terms, including notice requirements. [Prior MIT notices](docs/glow-prior-license.md) and third-party licenses remain in place. Based on [the-shop/mitnc](https://github.com/the-shop/mitnc).

@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict'
+import { linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { catalog, readDocument, scanCatalog } from '../src/glow/catalog.mjs'
+import { createWork } from '../src/glow/journal.mjs'
+import { openStore, revision } from '../src/glow/store.mjs'
+
+function fixture(t){
+  const home=mkdtempSync(path.join(process.env.GOALOS_TEST_TEMP_BASE??os.tmpdir(),'glow-catalog-'))
+  const root=path.join(home,'workspace')
+  mkdirSync(root)
+  const db=openStore(path.join(home,'journal.sqlite'),root)
+  t.after(()=>{
+    db.close()
+    rmSync(home,{force:true,recursive:true})
+  })
+  const put=(name,content='示例')=>{
+    const file=path.join(root,name)
+    mkdirSync(path.dirname(file),{recursive:true})
+    writeFileSync(file,content)
+    return file
+  }
+  return {home,root,db,put}
+}
+
+test('discovers established layouts and a nested task group, leaving unrelated notes alone',t=>{
+  const {root,db,put}=fixture(t)
+  put('田野/docs/tasks/采样/CURRENT.md')
+  put('项目/任务结果/00_AI自动化框架/接续/README.md')
+  put('项目/任务结果/不相关/附带/README.md')
+  put('应用数据/README.md')
+  put('运行数据/README.md')
+  put('.app/log/README.md')
+  put('田野/docs/tasks/采样/凭据.md')
+  db.prepare('INSERT INTO works(id,project,title,created) VALUES(?,?,?,?)').run('note','田野','口语工作','2026-12-14')
+  assert.deepEqual(scanCatalog(db,root),{changed:4,works:4})
+  const start=revision(db)
+  assert.deepEqual(scanCatalog(db,root),{changed:0,works:4})
+  assert.equal(revision(db),start)
+  const items=catalog(db)
+  assert.deepEqual(new Set(items.filter(x=>x.folder || x.id==='note').map(x=>x.title)),new Set(['田野','采样','项目','接续','口语工作']))
+  const sample=items.find(x=>x.title==='采样')
+  assert.equal(sample.parent,items.find(x=>x.title==='田野').id)
+  assert.match(sample.scope,/^p-[a-f0-9]{20}\/t-[a-f0-9]{20}$/)
+  assert.deepEqual(sample.documents,['CURRENT.md'])
+  assert.equal(items.find(x=>x.title==='接续').scope,null)
+  assert.equal(items.find(x=>x.id==='note').present,true)
+})
+
+test('retains a work ID when its folder is moved, without attaching a replacement to its legacy scope',t=>{
+  const {root,db,put}=fixture(t)
+  put('工程/docs/tasks/旧址/README.md','旧原件')
+  scanCatalog(db,root)
+  const original=catalog(db).find(x=>x.title==='旧址')
+  renameSync(path.join(root,original.folder),path.join(root,'工程/docs/tasks/新址'))
+  assert.throws(()=>readDocument(db,root,{work:original.id,document:'README.md'}),{status:404})
+  scanCatalog(db,root)
+  const moved=catalog(db).find(x=>x.title==='新址')
+  assert.equal(moved.id,original.id)
+  assert.notEqual(moved.scope,original.scope)
+  put('工程/docs/tasks/旧址/README.md','替换件')
+  scanCatalog(db,root)
+  const replacement=catalog(db).find(x=>x.title==='旧址')
+  assert.notEqual(replacement.id,original.id)
+  assert.equal(replacement.scope,null)
+  renameSync(path.join(root,moved.folder),path.join(root,'待删除'))
+  scanCatalog(db,root)
+  const missing=catalog(db).find(x=>x.id===original.id)
+  assert.equal(missing.present,false)
+  assert.equal(missing.scope,null)
+  assert.deepEqual(missing.documents,[])
+  renameSync(path.join(root,'待删除'),path.join(root,'工程/docs/tasks/再次归位'))
+  scanCatalog(db,root)
+  assert.equal(catalog(db).find(x=>x.title==='再次归位').id,original.id)
+})
+
+test('paginates UTF-8 without cutting an emoji and detects a changed original',t=>{
+  const {root,db,put}=fixture(t)
+  const file=put('实验/文档/任务记录/原样/任务书.md','甲🧪乙偏移')
+  scanCatalog(db,root)
+  const work=catalog(db).find(x=>x.title==='原样').id
+  const first=readDocument(db,root,{work,document:'任务书.md',limit:2})
+  assert.equal(first.text,'甲🧪')
+  assert.equal(first.nextOffset,3)
+  const rest=readDocument(db,root,{work,document:'任务书.md',offset:first.nextOffset,sha256:first.sha256})
+  assert.equal(rest.text,'乙偏移')
+  assert.equal(rest.nextOffset,null)
+  assert.throws(()=>readDocument(db,root,{work,document:'任务书.md',offset:2}),{status:400})
+  writeFileSync(file,'甲🧪丙偏移')
+  assert.throws(()=>readDocument(db,root,{work,document:'任务书.md',offset:first.nextOffset,sha256:first.sha256}),{status:409})
+  assert.equal(scanCatalog(db,root).changed,1)
+})
+
+test('skips linked directories and blocks linked or unlisted originals',t=>{
+  const {root,db,home,put}=fixture(t)
+  const known=put('工程/docs/tasks/章节/README.md','可读')
+  put('工程/docs/tasks/章节/密码.md','测试文本')
+  const outer=path.join(home,'outside')
+  mkdirSync(outer)
+  writeFileSync(path.join(outer,'README.md'),'工作区外文本')
+  const tasks=path.join(root,'工程/docs/tasks')
+  symlinkSync(outer,path.join(tasks,'联接'),process.platform==='win32'?'junction':'dir')
+  linkSync(known,path.join(tasks,'章节','CURRENT.md'))
+  scanCatalog(db,root)
+  assert.equal(catalog(db).some(x=>x.title==='联接'),false)
+  const work=catalog(db).find(x=>x.title==='章节')
+  assert.deepEqual(work.documents,[])
+  assert.throws(()=>readDocument(db,root,{work:work.id,document:'README.md'}),{status:403})
+  assert.throws(()=>readDocument(db,root,{work:work.id,document:'../../README.md'}),{status:404})
+  assert.throws(()=>readDocument(db,root,{work:work.id,document:'密码.md'}),{status:404})
+})
+
+test('shares revisions with ordinary work and keeps notes in the renamed project',t=>{
+  const {root,db,put}=fixture(t)
+  const initial=revision(db)
+  const early=createWork(db,{title:'先随手记下'})
+  assert.deepEqual(catalog(db).find(x=>x.id===early.id).documents,[])
+  const afterNote=revision(db)
+  assert.notEqual(afterNote,initial)
+  put('旧名/README.md')
+  scanCatalog(db,root)
+  const afterScan=revision(db)
+  assert.notEqual(afterScan,afterNote)
+  const project=catalog(db).find(x=>x.project==='旧名')
+  const note=createWork(db,{title:'本项目的想法',parent:project.id})
+  const first=revision(db)
+  assert.notEqual(first,afterScan)
+  scanCatalog(db,root)
+  assert.equal(revision(db),first)
+  renameSync(path.join(root,'旧名'),path.join(root,'新名'))
+  scanCatalog(db,root)
+  const changes=catalog(db)
+  assert.equal(changes.find(x=>x.id===project.id).project,'新名')
+  assert.equal(changes.find(x=>x.id===note.id).project,'新名')
+  assert.equal(changes.find(x=>x.id===note.id).parent,project.id)
+  assert.equal(createWork(db,{title:'本项目的想法',parent:project.id}).id,note.id)
+  const renamed=revision(db)
+  assert.notEqual(renamed,first)
+  assert.equal(scanCatalog(db,root).changed,0)
+  assert.equal(revision(db),renamed)
+})

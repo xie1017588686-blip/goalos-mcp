@@ -274,12 +274,12 @@ test('learning requires a pattern and six fields, merges by project and role, an
   assert.deepEqual(includeCommon.items.map(row => [row.project, row.role]), [['sample', 'executor'], ['common', 'all']]);
   assert.equal(queryLearning(ctx, { project: 'sample', limit: 1 }).count, 1);
 
-  const expectedSnapshot = queryLearning(ctx, { project: 'sample', include_common: false });
+  const expectedSnapshot = queryLearning(ctx, { project: 'sample', include_common: false, include_meta: true });
   const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
   assert.equal(snapshot.project, 'sample');
   assert.equal(snapshot.count, 3);
   const byKey = (a, b) => (a.role + '/' + a.pattern).localeCompare(b.role + '/' + b.pattern);
-  assert.deepEqual(snapshot.items.sort(byKey), expectedSnapshot.items.map(row => ({ ...row })).sort(byKey));
+  assert.deepEqual(snapshot.items.sort(byKey), expectedSnapshot.items.map(({ id, project_name, ...row }) => row).sort(byKey));
 });
 
 test('cleanup protects active logs and stages obsolete files with a reversible manifest', t => {

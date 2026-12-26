@@ -242,8 +242,8 @@ export function relationshipGraph({ tr, label, eventTime, avatar, preview, openE
       const pulse = (id, delay) => {
         const mark = marks.get(id);
         const animation = mark.animate([
-          { boxShadow: '0 0 0 0 rgba(38,137,103,.45)' },
-          { boxShadow: '0 0 0 9px rgba(38,137,103,0)' }
+          { boxShadow: '0 0 0 0 rgba(91,93,241,.45)' },
+          { boxShadow: '0 0 0 9px rgba(91,93,241,0)' }
         ], { duration: 420, delay, easing: 'ease-out' });
         motion.add(animation);
       };
@@ -268,7 +268,7 @@ export function relationshipGraph({ tr, label, eventTime, avatar, preview, openE
       const bend = edge.mutual ? .14 : .065;
       const cx = (ax + bx) / 2 - (by - ay) * bend, cy = (ay + by) / 2 + (bx - ax) * bend;
       const active = highlighted.some(link => link.from === edge.from && link.to === edge.to);
-      ctx.strokeStyle = active ? '#8df4c5' : '#678d84';
+      ctx.strokeStyle = active ? '#9eafff' : '#65759d';
       ctx.lineWidth = active ? 2.4 : Math.min(5, 1.4 + Math.log2(edge.count));
       ctx.setLineDash([]);
       const path = new Path2D();
@@ -279,9 +279,9 @@ export function relationshipGraph({ tr, label, eventTime, avatar, preview, openE
       {
         const t = .48, u = 1 - t;
         const lx = u*u*ax + 2*u*t*cx + t*t*bx, ly = u*u*ay + 2*u*t*cy + t*t*by;
-        ctx.fillStyle = '#182d2b';
+        ctx.fillStyle = '#1a2342';
         ctx.fillRect(lx-9, ly-9, 18, 16);
-        ctx.fillStyle = active ? '#ddfff1' : '#b7cfc7';
+        ctx.fillStyle = active ? '#f7f9ff' : '#ccdaff';
         ctx.font = '600 11px system-ui';
         ctx.textAlign = 'center';
         ctx.fillText(String(edge.count), lx, ly+3);
@@ -300,7 +300,7 @@ export function relationshipGraph({ tr, label, eventTime, avatar, preview, openE
       const t = trail * trail * (3 - 2 * trail);
       for (let i = 5; i > 0; i--) {
         const at = Math.max(0, t - i * .018), v = 1 - at;
-        ctx.fillStyle = 'rgba(153,255,208,' + (.38 - i * .052) + ')';
+        ctx.fillStyle = 'rgba(173,186,255,' + (.38 - i * .052) + ')';
         ctx.beginPath();
         ctx.arc(v*v*ax + 2*v*at*cx + at*at*bx, v*v*ay + 2*v*at*cy + at*at*by, 4.4-i*.38, 0, TAU);
         ctx.fill();
@@ -308,7 +308,7 @@ export function relationshipGraph({ tr, label, eventTime, avatar, preview, openE
       const u = 1 - t;
       const x = u * u * ax + 2 * u * t * cx + t * t * bx;
       const y = u * u * ay + 2 * u * t * cy + t * t * by;
-      ctx.fillStyle = '#f1fff9';
+      ctx.fillStyle = '#f4f6ff';
       ctx.beginPath();
       ctx.arc(x, y, 4.2, 0, TAU);
       ctx.fill();

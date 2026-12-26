@@ -1,19 +1,22 @@
 {
   "name": "goalos-mcp",
-  "version": "0.5.5",
-  "description": "Model-agnostic GoalOS MCP workbench: controller handoff, shared board, zero-token wait, worker dispatch, structured learnings, and safe cleanup.",
+  "version": "2.4.0",
+  "description": "GlowOS local workspace for MCP clients and people. Trace goals and changes, check decisions, and resume work with original sources. Includes the classic GoalOS board.",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=22.5.0"
   },
   "bin": {
-    "goalos-mcp": "./bin/goalos-mcp.mjs"
+    "goalos-mcp": "./bin/goalos-mcp.mjs",
+    "glowos": "./bin/glow.mjs"
   },
   "scripts": {
     "start": "node --experimental-sqlite ./bin/goalos-mcp.mjs",
-    "controller": "node --experimental-sqlite ./bin/goalos-mcp.mjs --controller",
+    "controller": "node --experimental-sqlite ./bin/goalos-mcp.mjs --controller --focus",
     "ui": "node --experimental-sqlite ./bin/goalos-mcp.mjs --ui",
+    "lab": "node --experimental-sqlite ./scripts/workspace-lab.mjs",
+    "trial": "node ./bin/goalos-trial.mjs",
     "demo-ui": "node ./scripts/demo-ui.mjs",
     "test": "node --experimental-sqlite --test ./test/*.test.mjs"
   }

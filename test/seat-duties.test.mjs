@@ -12,7 +12,7 @@ const project = (records, extras = {}) => seatDuties({
 });
 
 test('the verified seat owns a Markdown acknowledgment despite the model alias in its text', () => {
-  const action = '**aiq-sol-high｜执行签收**　接手步骤 1「消息」与步骤 2「发送与续办」，在本单目录内交候选。';
+  const action = '**demo-sol-high｜执行签收**　接手步骤 1「消息」与步骤 2「发送与续办」，在本单目录内交候选。';
   const marker = Buffer.from(JSON.stringify({
     body_lines: 1, body_sha256: createHash('sha256').update(action).digest('hex'),
     created_at: day + 'T04:01:00.000Z', sender: '提醒', verified_worker: true, worker_id: 'wrk_alarm',

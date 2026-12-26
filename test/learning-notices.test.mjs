@@ -96,6 +96,8 @@ test('the watcher sends a draft only to the successor bound when learning finish
     assert.equal(sent[0].resume, '--resume');
     assert.ok(sent[0].message.includes(receipt.candidate_id));
     assert.ok(sent[0].message.includes(lesson.pattern));
+    assert.match(sent[0].message, /Keep other drafts for review/);
+    assert.match(sent[0].message, /only after an explicit Owner decision/);
     assert.ok(!sent[0].message.includes(otherScope));
   } finally {
     stop();

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { startTempRecovery } from './temp-recovery.mjs';
 import { startBoardWatch } from './board-watch.mjs';
 import { startHubTransport } from './github-messaging.mjs';
 import { startStatusNoticeConsumer } from './status-notices.mjs';
@@ -54,7 +55,9 @@ export function serveWatcher(ctx) {
   }
   const stopHub=startHubTransport(ctx,owns,e=>console.error(JSON.stringify(e)));
   const stopNotices = startStatusNoticeConsumer(ctx, owns, event => console.error(JSON.stringify(event)));
+  const stopTempRecovery = startTempRecovery(ctx, token, event => console.error(JSON.stringify(event)));
   const shutdown=()=>{
+    stopTempRecovery();
     stopNotices();
     stopHub();
     clearInterval(guard);stop();

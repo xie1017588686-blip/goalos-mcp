@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileText, securePath } from './ui/fs-api.mjs';
 import path from 'node:path';
+import { workerRole } from './skills.mjs';
 import { refreshBoardConfig, workspaceRoots } from './config.mjs';
 
 // A task-only grant permits follow-ups to seats actually dispatched in that task.
@@ -47,4 +48,33 @@ export function primeSeat(ctx, scope, seat, board) {
     }
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
+const workerRoles = new Set(['executor', 'research', 'verifier']);
+
+// A board mention selects a seat, not a permission. Look up registered roles
+// exactly as a direct dispatch does. Never infer a role from free-form text.
+export function resolveWorkerRole(ctx, { scope, directory, seat, requested, resumeId }) {
+  const configured = new Set((ctx.config.boardRoutes ?? [])
+    .filter(route => directory && route.seat === seat && route.role !== undefined &&
+      path.resolve(ctx.config.workspaceRoot, route.taskDirectory) === directory)
+    .map(route => route.role));
+  if (configured.size > 1) throw new Error('Conflicting worker roles for this seat.');
+  const [routeRole] = configured;
+  const previous = resumeId && workerRole(ctx, scope, resumeId);
+  for (const value of [requested, routeRole, previous]) {
+    if (value != null && !workerRoles.has(value)) throw new Error('Unsupported worker role.');
+  }
+  if (new Set([requested, routeRole, previous].filter(Boolean)).size > 1) {
+    throw new Error('Worker role conflicts with the configured seat or resumed session.');
+  }
+  if (routeRole) return { role: routeRole, source: 'route' };
+  if (requested) return { role: requested, source: 'explicit' };
+  if (previous) return { role: previous, source: 'resume' };
+  const priorId = ctx.db.prepare(`SELECT worker_id FROM workers WHERE scope=? AND name=?
+    ORDER BY started_at DESC,rowid DESC LIMIT 1`).get(scope, seat)?.worker_id;
+  const priorRole = priorId && workerRole(ctx, scope, priorId);
+  if (priorRole) return { role: priorRole, source: 'seat' };
+  if (workerRoles.has(seat)) return { role: seat, source: 'standard' };
+  return { role: 'executor', source: 'default' };
 }

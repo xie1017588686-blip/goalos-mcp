@@ -1,7 +1,9 @@
+import { afterCommit } from './recovery.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
+import { buildReviewInstruction } from './auto-learn.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const runFile = promisify(execFile);
@@ -29,7 +31,8 @@ export function codexQueueHost(env = process.env, invoke = runFile) {
         'GoalOS learning review ready',
         `Task scope: ${scope}. Candidate: ${candidate_id}.`,
         `Summary: ${pattern.replace(/\s+/g, ' ').trim()}. Suggested scope: ${suggested_scope}.`,
-        'Use GoalOS handoff with the exact task scope to read the draft. After reading, tell the Owner in one sentence what it prevents and ask for their decision. Use learning_review only after the Owner decides.',
+        'Use GoalOS handoff with the exact task scope to read the draft.',
+        buildReviewInstruction('en', 1),
       ].join('\n');
       return enqueue(message, target);
     },
@@ -188,6 +191,8 @@ export function reserveSubmission(ctx, { submissionId, workerId, board, createdA
 export function confirmSubmission(ctx, submissionId) {
   ctx.db.prepare(`UPDATE worker_returns SET delivery_state='pending'
     WHERE submission_id=? AND delivery_state='board_write_unknown'`).run(submissionId);
+  const row=ctx.db.prepare('SELECT scope FROM worker_returns JOIN workers USING(worker_id) WHERE submission_id=?').get(submissionId);
+  if(row&&!ctx.db.isTransaction) afterCommit(ctx,row.scope,{});
 }
 
 const SELECT_RETURNS = `SELECT r.*, w.scope, w.name AS worker_name, b.controller_id AS origin_controller_id,
@@ -237,7 +242,7 @@ export function receiveWorkerReturn(ctx, { scope, submission_id }) {
   if (!receipt || receipt.delivery_state === 'board_write_unknown') throw new Error('No confirmed submission in this scope.');
   ctx.db.prepare(`UPDATE worker_returns SET received_at=?, received_by=?
     WHERE submission_id=? AND received_at IS NULL`).run(new Date().toISOString(), controller.controller_id, submission_id);
-  return workerReturnReceipts(ctx, { scope, submission_id })[0];
+  return afterCommit(ctx,scope,workerReturnReceipts(ctx, { scope, submission_id })[0]);
 }
 
 export async function deliverWorkerReturns(ctx, { workerId, scope, submissionId, retry = false, transport }, hasOriginal) {

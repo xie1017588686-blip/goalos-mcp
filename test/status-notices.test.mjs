@@ -61,9 +61,10 @@ function get(origin, channel, token, after = 0) {
   });
 }
 
-async function startRelay(root, name = 'relay', port = 0) {
+async function startRelay(root, name = 'relay', port = 0, record) {
   const database = path.join(root, name + '.sqlite');
   const server = createNoticeRelay({ config, databasePath: database, env });
+  if (record) server.on('request', record);
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -246,6 +247,65 @@ test('a changed relay database cannot silently advance an existing local cursor'
     await assert.rejects(pullStatusNotices(ctx, binding), /feed_changed/);
     assert.equal(readStatusNotices(ctx, scopeA).length, 1);
   } finally {
+    await relay?.stop();
+  }
+});
+
+test('SSE keeps one reader connection open, then resumes the same feed after disconnect', async t => {
+  const { ctx, fixture, scopeA, scopeB, rawBindings } = setup(t);
+  const requests = [];
+  const record = req => {
+    if (req.url.startsWith('/notices/alpha')) requests.push({
+      accept: req.headers.accept,
+      cursor: req.headers['last-event-id'],
+    });
+  };
+  let relay = await startRelay(fixture.root, 'sse', 0, record);
+  const bind = rawBindings(relay.origin);
+  bind.bindings = [{ ...bind.bindings[0], transport: 'sse' }];
+  writeFileSync(path.join(fixture.root, 'status-notices.json'), JSON.stringify(bind));
+  const watcher = spawn(process.execPath, ['--experimental-sqlite', cli, '--config', fixture.configPath, 'watch-board'], {
+    env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let notices = '';
+  watcher.stdout.resume();
+  watcher.stderr.setEncoding('utf8').on('data', data => { notices += data; });
+
+  async function until(predicate) {
+    for (let i = 0; i < 190; i++) {
+      if (predicate()) return;
+      if (watcher.exitCode !== null) break;
+      await delay(40);
+    }
+    throw new Error('The SSE watcher did not make progress. ' + notices);
+  }
+
+  try {
+    await until(() => notices.includes('"connection":"sse"'));
+    assert.deepEqual(requests, [{accept: 'text/event-stream', cursor: '0'}]);
+    assert.equal((await post(relay.origin, payload(30))).status, 202);
+    assert.equal((await post(relay.origin, payload(30))).status, 202);
+    await until(() => readStatusNotices(ctx, scopeA).length === 1);
+    assert.equal((await post(relay.origin, payload(31))).status, 202);
+    await until(() => readStatusNotices(ctx, scopeA).length === 2);
+    assert.equal(requests.length, 1);
+
+    const { port } = relay;
+    await relay.stop();
+    relay = null;
+    await until(() => notices.includes('unavailable'));
+    relay = await startRelay(fixture.root, 'sse', port, record);
+    assert.equal((await post(relay.origin, payload(32))).status, 202);
+    await until(() => readStatusNotices(ctx, scopeA).length === 3);
+    assert.deepEqual(requests[1], {accept: 'text/event-stream', cursor: '2'});
+    assert.deepEqual(readStatusNotices(ctx, scopeB), []);
+    assert.equal(localMcp(fixture.configPath, scopeA).status_notices[0].state, 'pending_check');
+  } finally {
+    if (watcher.exitCode === null && watcher.signalCode === null) {
+      const closed = once(watcher, 'close');
+      watcher.kill();
+      await closed;
+    }
     await relay?.stop();
   }
 });
