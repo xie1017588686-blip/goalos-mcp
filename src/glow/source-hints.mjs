@@ -1,4 +1,5 @@
 import {documentSnapshot} from './catalog.mjs'
+import {projectCandidates,selectedSnapshot} from './project-index.mjs'
 import {check,clean} from './store.mjs'
 import {tokens,safeText} from './journal.mjs'
 import {termsFor} from './vocabulary.mjs'
@@ -12,6 +13,17 @@ function searchTerms(q){
 }
 
 const position=({line,offset,limit})=>({line,offset,limit})
+const segmenter=new Intl.Segmenter('zh-CN',{granularity:'word'})
+function coherent(query,terms,doc){
+  // A lone two-character overlap may straddle adjacent words. Compare
+  // meaningful query words before letting a body-only hit through.
+  if(query.trim().length<=2)return true
+  const body=doc.text.toLowerCase()
+  const found=terms.filter(t=>body.includes(t))
+  if(found.length!==1||!/^\p{Script=Han}{2}$/u.test(found[0]))return true
+  const word=found[0]
+  return [...segmenter.segment(query)].some(v=>v.isWordLike&&v.segment===word)
+}
 // One candidate per short line or 512-character window of a long line.
 // Include a right overlap for terms crossing windows. Do not count a hit
 // twice. No inference about which passage is authoritative.
@@ -58,7 +70,7 @@ function* passages(doc,q,wanted){
 export function locateDocument(db,root,{work,document,sha256,locate,offset=0,limit=8,find}){
   check(find===undefined&&Number.isSafeInteger(offset)&&offset>=0&&Number.isSafeInteger(limit)&&limit>0&&limit<=20,'位置目录每页 1 至 20 处，请勿混用 find')
   const q=clean(locate,16000,true)
-  const doc=documentSnapshot(db,root,{work,document,sha256})
+  const doc=selectedSnapshot(db,root,{work,document,sha256})
   check(offset<=doc.text.length&&(!offset||sha256),'位置目录续页须保留原件哈希和有效起点')
   const items=[]
   let nextOffset=null
@@ -67,7 +79,7 @@ export function locateDocument(db,root,{work,document,sha256,locate,offset=0,lim
     if(items.length===limit){nextOffset=hit.offset;break}
     items.push(position(hit))
   }
-  return {work,document,path:doc.path,sha256:doc.sha256,mode:'locations',items,offset,nextOffset,
+  return {work,document,path:doc.path,sha256:doc.sha256,...(doc.source&&{source:doc.source}),mode:'locations',items,offset,nextOffset,
     total:doc.text.length,complete:false,note:'仅列候选位置。移除 locate，按各项 offset 和 limit 读原件。'}
 }
 
@@ -91,36 +103,66 @@ export function sourceHints(db,root,works,args,result) {
   add(where.get('inbox'),'工作入口.md')
   if(/规则|权限|约定|授权|批准|必读|agent/i.test(q))add(where.get('inbox'),'AGENTS.md')
   if(/归档|文件夹|目录|移动|路径|位置|放到哪/.test(q))add(where.get('inbox'),'工作区说明.md')
-  const rows=[],checked=[],unread=[]
-  for(const [work,document] of candidates.values()){
-    if(checked.length+unread.length>=6){unread.push({work,document,status:'skipped'});continue}
+  const rows=[],checked=[],unread=[],scan={checked,unread}
+  const available=works.filter(w=>w.present&&w.category==='project')
+  const projectOf=w=>{
+    if(!w?.present||w.id==='inbox')return
+    if(w.category==='project')return w
+    if(w.parent)return where.get(w.parent)
+    // Same reference-only rule as projectPurpose for a detached daily note.
+    const exact=available.filter(p=>p.project===w.project)
+    if(exact.length===1)return exact[0]
+  }
+  let project=projectOf(focus)
+  if(!args.work){
+    const lower=q.toLowerCase()
+    const named=available.filter(w=>lower.includes(w.title.toLowerCase()))
+    if(named.length)project=named.length===1?named[0]:null
+    else if(!project){
+      const projects=new Set(peers.map(projectOf).filter(Boolean))
+      if(projects.size===1)project=[...projects][0]
+    }
+  }
+  check(!args.sourceCursor||args.work&&project,'清单续查须保留 work 和原问题')
+  const extra=projectCandidates(db,root,project,args,wanted,scan)
+  if(extra.length&&focus?.category==='note'&&!focus.parent&&focus.project===project.project)
+    for(const {doc} of extra)doc.source.via='name-only'
+  const ordinary=args.sourceCursor?[]:[...candidates.values()]
+  for(const [work,document] of ordinary.slice(6))unread.push({work,document,status:'skipped'})
+  for(const [work,document,item] of [...ordinary.slice(0,6),...extra.map(x=>[x.doc.work,x.doc.document,x])]){
     try{
       // A single version-checked, allowlisted file per candidate. Never
       // index on disk, scan sibling directories or widen the size cap.
-      const doc=documentSnapshot(db,root,{work,document})
+      const doc=item?.doc??documentSnapshot(db,root,{work,document})
       const total=doc.text.length
       let best,first,last,middle,second,count=0
-      for(const hit of passages(doc,q,wanted)){
+      for(const hit of passages(doc,q,item?.projectTerms??wanted)){
         count++
         if(!first)first=hit
         if(count===2)second=hit
         if(!middle||Math.abs(hit.offset-total/2)<Math.abs(middle.offset-total/2))middle=hit
+        if(item?.hit&&Math.abs(hit.offset-item.hit.at)<220)
+          hit.score+=5
         if(!best||hit.score>best.score)best=hit
         last=hit
       }
       checked.push({work,document})
+      if(item&&!item.score&&best&&!coherent(q,item.projectTerms,doc))best=undefined
+      if(item?.score&&!best)best={line:1,offset:0,limit:Math.min(4500,total)||1,score:0}
       if(best){
         const {line,score}=best
         const offset=count===1&&total<=4500?0:best.offset
         const limit=offset===0&&total<=4500?total:best.limit
-        const also=[...new Set([first,count===3?second:middle,last])].filter(x=>x!==best).map(position)
-        rows.push({work,document,line,sha256:doc.sha256,path:doc.path,offset,limit,total,score,
-          ...(count>1?{passages:count,also,excerpt:'同文多处命中，请对照前后条件。'}:{excerpt:best.excerpt})})
+        const also=[...new Set([first,count===3?second:middle,last])].filter(x=>x&&x!==best).map(position)
+        rows.push({work,document,line,sha256:doc.sha256,path:doc.path,offset,limit,total,score:item?Math.min(score,26)+item.priority:score,
+          ...(count>1?{passages:count,also,excerpt:'同文多处命中，请对照前后条件。'}:{excerpt:best.excerpt}),
+          ...(doc.source&&{...doc.source,excerpt:doc.source.practice?'有正反例。先核适用范围与反例，再到更新段查缺口。':count?'项目原件线索，核对上下文与更正。':'仅清单命中，打开核对原件。'})})
       }
     }catch(e){
       unread.push({work,document,status:e.status===413?'oversize':e.status===404?'missing':'unavailable'})
     }
   }
-  result.sourceScan={checked,unread,hits:rows.length}
-  return rows.sort((a,b)=>b.score-a.score).slice(0,3)
+  result.sourceScan={...scan,hits:rows.length}
+  let ordinaryHits=0
+  return rows.sort((a,b)=>b.score-a.score).filter(row=>row.untrusted||++ordinaryHits<=3)
 }

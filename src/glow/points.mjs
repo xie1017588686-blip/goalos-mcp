@@ -320,7 +320,7 @@ function interpret(query,args){
   const sparse=[],declined=[],seen=new Set()
   let chars=0
   for(const p of candidates){
-    check(p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).every(k=>['topic','kind','quote','start','frame','summary','target','keep','reason','refs','priority','validFor','resume','aspect','when','learned','unit','count','settles','affects'].includes(k)),'要点字段有误')
+    check(p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).every(k=>['topic','kind','quote','start','frame','summary','target','keep','reason','refs','priority','validFor','resume','aspect','when','learned','unit','count','countTarget','settles','affects'].includes(k)),'要点字段有误')
     const {topic,field}=cleanField(p)
     const quote=safeText(p.quote,180,true)
     const kind=clean(p.kind,24,true),frame=p.frame??'direct'

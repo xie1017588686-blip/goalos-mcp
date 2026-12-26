@@ -1,6 +1,6 @@
 {
   "name": "goalos-mcp",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "GlowOS local workspace for MCP clients and people. Trace goals and changes, check decisions, and resume work with original sources. Includes the classic GoalOS board.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json"

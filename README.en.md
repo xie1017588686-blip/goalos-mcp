@@ -1,4 +1,8 @@
-# GlowOS 2.4.0
+# GlowOS 2.5.0
+
+[Curated project sources](docs/glow-project-index.md) · [Delivery and format checks](docs/glow-purpose-use.md)
+
+Use an opt-in index to revisit prior examples, counterexamples and corrections in place. Verify requested deliverables separately from the shape of a reply.
 
 **Resume from the last unresolved question.** Keep observations, exceptions and follow-up questions close to their evidence. Review long projects in revision-bound pages. New releases inherit checks, independent trials stay separate, and a corrected observation can reopen a completed item.
 

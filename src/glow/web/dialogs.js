@@ -176,7 +176,7 @@ export function dialogs({get,titles,summary,refresh,go}){
     }
     const first=await call('open_document',{work,document,sha256,offset:Number(from||0),limit:4800})
     let offset=first.nextOffset
-    const readable=!line&&!offset&&/\.md$/i.test(document)&&!first.text.includes('```')
+    const readable=!line&&!first.offset&&!offset&&/\.md$/i.test(first.path||document)&&!first.text.includes('```')
     const headings=[]
     function readingCopy(text){
       // Preserve exact source text separately, never turn workspace markup into executable HTML.
@@ -193,13 +193,13 @@ export function dialogs({get,titles,summary,refresh,go}){
       }).join('')
     }
     const exact=line?first.text.split('\n').map((s,i)=>i+first.line===+line?'<mark>'+H(s)+'</mark>':H(s)).join('\n'):H(first.text)
-    const label=readable&&section?'阅读成果':document
-    const form=show(label,`<div class="origin-line"><span>${H(section?document:(get(work).folder||'工作区'))}　·　本地原件${first.offset?'　从第 '+first.line+' 行附近开始，前文未展示':''}</span>${readable?btn('switch','原始文本','note','link'):''}</div>
+    const label=first.source?.title||(readable&&section?'阅读成果':document)
+    const form=show(label,`<div class="origin-line"><span>${H(first.source?first.path:section?document:(get(work).folder||'工作区'))}　·　本地原件${first.offset?'　从第 '+first.line+' 行附近开始，前文未展示':''}</span>${readable?btn('switch','原始文本','note','link'):''}</div>
       ${readable?`<article class="reading-copy" id="original">${readingCopy(first.text)}</article>`:''}
       ${first.warning?'<p class="help">'+H(first.warning)+'</p>':''}
       <pre id="${readable?'rawText':'original'}" ${readable?'hidden':''}>${exact}</pre><div class="formfoot">${first.offset?btn('begin','从头阅读','book','link'):''}${btn('copy','复制原件路径','copy','link')}${offset?btn('more','继续阅读','book'):''}</div>`,{className:'reader wide',actions:{
       begin:()=>documentRead(work,document,null,first.sha256),
-      copy:()=>copy([summary().health.root.replaceAll('\\','/'),get(work).folder,document].filter(Boolean).join('/')),
+      copy:()=>copy([summary().health.root.replaceAll('\\','/'),first.path||[get(work).folder,document].filter(Boolean).join('/')].filter(Boolean).join('/')),
       switch:(_,button)=>{
         const art=form.querySelector('.reading-copy'),raw=form.querySelector('pre')
         art.hidden=!art.hidden
@@ -257,10 +257,51 @@ function find(){
           const res=await call('search',{query,limit:22})
           if(searchId!==handle||input.value.trim()!==query||!el('matches'))return
           const works=res.matches.slice(0,5).map(a=>get(a.id)).filter(Boolean)
-          const sources=(res.sources||[]).map(s=>`<button type="button" class="relatedsource" data-doc="${H(s.document)}" data-id="${H(s.work)}" data-sha="${s.sha256}" data-line="${s.line}" data-offset="${s.passages?0:s.offset}" data-locate="${s.passages?H(query):''}"><b>${H(get(s.work)?.title==='未归类的想法'?'工作区':get(s.work)?.title)} · ${H(s.document)} · ${s.passages?s.passages+" 处命中":"第 "+s.line+" 行"}</b><span>${H(s.excerpt)}</span></button>`).join('')
+          const block=s=>{
+            const cases=s.practice,showWhole=!!(s.untrusted&&(cases||(!s.passages&&s.total<4800)))
+            const label=cases?({tested:'已试用',retired:'已停用',candidate:'待验证'}[cases.status]+' · '+cases.reviewed):
+              s.passages?s.passages+' 处命中':'第 '+s.line+' 行'
+            return '<button type="button" class="relatedsource" data-doc="'+H(s.document)+'" data-id="'+H(s.work)+'" data-sha="'+H(s.sha256)+
+              '" data-line="'+(showWhole?'':s.line)+'" data-offset="'+(showWhole||s.passages?0:s.offset)+'" data-locate="'+(!showWhole&&s.passages?H(query):'')+
+              '"><b>'+H(get(s.work)?.title==='未归类的想法'?'工作区':get(s.work)?.title)+' · '+H(s.title||s.document)+' · '+H(label)+
+              '</b><span>'+H(s.replacedBy?.length?'有后续更正，请同时查阅相关条目。':s.excerpt)+'</span></button>'
+          }
+          const sources=(res.sources||[]).map(block).join('')
           const unread=res.sourceScan?.unread?.length
           const coverage=unread?'<p class="help">有 '+unread+' 份候选原件尚未查到内容，需另核原件。</p>':''
           el('matches').innerHTML=coverage+`${res.items.length?'<h3>相关记录</h3>'+res.items.slice(0,5).map(r=>row(r)).join(''):''}${sources?'<h3>原件中的线索</h3>'+sources:''}${works.length?'<h3>相关工作</h3>'+works.map(workButton).join(''):''}${res.items.length>5?'<h3>更多记录</h3>'+res.items.slice(5).map(r=>row(r)).join(''):''}`||empty('没有匹配的内容。可以试试另一个说法。','search')
+          const list=el('matches')
+          const seen=new Set((res.sources||[]).map(s=>s.work+'@'+s.document))
+          const offer=entry=>{
+            if(!entry?.next)return
+            const button=document.createElement('button')
+            button.className='relatedsource'
+            button.type='button'
+            button.textContent='继续查项目原件'
+            list.append(button)
+            button.onclick=async()=>{
+              button.disabled=true
+              try{
+                const more=await call('search',{query,limit:22,...entry.next})
+                if(handle!==searchId||input.value.trim()!==query||list!==el('matches'))return
+                const rows=(more.sources||[]).filter(s=>s.untrusted&&!seen.has(s.work+'@'+s.document))
+                const next=more.sourceScan?.projects?.[0]
+                button.remove()
+                for(const r of rows){
+                  seen.add(r.work+'@'+r.document)
+                  list.insertAdjacentHTML('beforeend',block(r))
+                }
+                if(!rows.length||more.sourceScan?.unread?.length){
+                  const hint=document.createElement('p')
+                  hint.className='help'
+                  hint.textContent=more.sourceScan?.unread?.length?'这一页有原件尚未核到。':'本页没有新的匹配。'
+                  list.append(hint)
+                }
+                offer(next)
+              }catch(e){button.disabled=false;toast(errorText(e))}
+            }
+          }
+          offer(res.sourceScan?.projects?.[0])
         }catch(e){toast(errorText(e))}
       },130)
     }

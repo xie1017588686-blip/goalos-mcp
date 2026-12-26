@@ -3,7 +3,7 @@
 从已提交的源码生成发布包。日常使用无需 Git 或 npm。Windows EXE 生成器用于首次构建，替换程序内核时保留稳定启动器。备用双击入口使用 Windows Script Host，程序使用 PATH 中的 Node.js 24 或更新版。
 
 ```powershell
-node scripts/glow-build.mjs --out "D:\GlowOS-preview" --version 2.4.0
+node scripts/glow-build.mjs --out "D:\GlowOS-preview" --version 2.5.0
 ./scripts/desktop/build-exe.ps1 -Directory 'D:\GlowOS-preview'
 ```
 

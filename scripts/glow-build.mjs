@@ -180,6 +180,7 @@ export function buildRelease({ source = SOURCE, out, version = DEFAULT_VERSION }
       'src/glow/team-desk.mjs','src/glow/round-lease.mjs','src/glow/exchange.mjs','src/glow/method-head.mjs','docs/glow-team.md',
       'src/glow/work-brief.mjs','src/glow/parallel-review.mjs','src/glow/brief-pages.mjs','src/glow/intake-review.mjs',
       'src/glow/milestone.mjs','src/glow/capabilities.mjs','docs/glow-milestones.md',
+    'src/glow/project-index.mjs','src/glow/paragraph-index.mjs','docs/glow-project-index.md','docs/glow-purpose-use.md',
       'docs/glow-brief-pages.md','docs/glow-capabilities.md','docs/glow-long-intake.md','docs/glow-resume.md',
       'src/glow/lesson-search.mjs','src/glow/lesson-notes.mjs','docs/glow-knowledge.md',
       'src/glow/judgment.mjs','src/glow/decision-evidence.mjs','src/glow/method-index.mjs',

@@ -48,6 +48,7 @@ import { catalog, scanCatalog, readDocument, entranceDocs } from './catalog.mjs'
 import {trace} from './trace.mjs'
 import {checkIntegration,learningIntegration} from './integration.mjs'
 import {sourceHints,locateDocument} from './source-hints.mjs'
+import {selectedSnapshot} from './project-index.mjs'
 import { securePath, blockedName } from '../ui/fs-api.mjs'
 
 export const pkg=fileURLToPath(new URL('../../',import.meta.url))
@@ -414,7 +415,7 @@ export function openService(home,{scan=true,busyTimeout=5000}={}){
       return logStudy(db,args,{...ctx,profileHash},version)
     }
     if(name==='methods')return methods(root,args)
-    if(name==='open_document')return args.locate===undefined?readDocument(db,root,args):locateDocument(db,root,args)
+    if(name==='open_document')return args.locate===undefined?readDocument(db,root,args,selectedSnapshot):locateDocument(db,root,args)
     if(name==='timeline'||name==='trace'){
       const r=name==='timeline'?timeline(db,args):trace(db,args)
       const enriched=referenceCues(db,annotate(db,r.items,args),args)
@@ -522,9 +523,20 @@ export function openService(home,{scan=true,busyTimeout=5000}={}){
         for (const ref of sources){
           const next=[...page.sources||[],ref]
           if(JSON.stringify({...page,sources:next}).length<=limit)page.sources=next
+          else if(ref.untrusted){
+            // A whole deep link or a pointer to search. Never truncate a
+            // digest or a half section. The library rechecks every jump.
+            const {work,document,sha256}=ref
+            const minimal={work,document,sha256,untrusted:true,offset:0,
+              ...(ref.practice&&{practice:{reviewed:ref.practice.reviewed,status:ref.practice.status}}),
+              next:'open_document'}
+            const compact=[...page.sources||[],minimal]
+            if(JSON.stringify({...page,sources:compact}).length<=limit)page.sources=compact
+            else page.partial=true
+          }
         }
         const scan=report.sourceScan
-        if(scan&&(scan.unread.length||scan.hits>(page.sources?.length||0))){
+        if(scan&&(scan.unread.length||scan.hits>(page.sources?.length||0)||scan.projects?.some(p=>p.next||p.invalid))){
           const sourceScan={checked:scan.checked.length,unread:scan.unread.length,hits:scan.hits,next:'search'}
           if(JSON.stringify({...page,sourceScan}).length<=limit)page.sourceScan=sourceScan
           else page.partial=true

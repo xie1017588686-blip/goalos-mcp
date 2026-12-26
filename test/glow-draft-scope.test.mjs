@@ -38,12 +38,9 @@ test('the three-line museum reply is checked independently of the one-item exhib
   const b=point('展板时间线数量','街道展板先做一条时间线',{unit:'items',count:1})
   const draft='展板只放匿名转写，不放原声。\n12 月 4 日才收到馆里的限制。\n录制人身份还要查原件。'
   const unscoped=call('brief',{draft,query:'给小杜的回报长度'}).draftCheck
-  assert.equal(unscoped.status,'select_delivery')
-  assert.deepEqual(unscoped.against,[])
-  assert.deepEqual(unscoped.options,[
-    {id:b,topic:'展板时间线数量',unit:'items',expected:1},
-    {id:a,topic:'给小杜的回报长度',unit:'lines',expected:3},
-  ])
+  assert.equal(unscoped.status,'checked')
+  assert.deepEqual(unscoped.against.map(item=>item.id),[a])
+  assert.equal(unscoped.options,undefined)
   assert.equal(unscoped.actual.items,0)
   const chosen=call('brief',{draft,deliveryIds:[a]}).draftCheck
   assert.equal(chosen.status,'checked')
@@ -51,7 +48,10 @@ test('the three-line museum reply is checked independently of the one-item exhib
     id:a,topic:'给小杜的回报长度',unit:'lines',expected:3,actual:3,equal:true,
   }])
   const combined=call('brief',{draft:'1. '+draft,deliveryIds:[a,b,a]}).draftCheck
-  assert.deepEqual(combined.against.map(item=>[item.id,item.actual,item.equal]),[[a,3,true],[b,1,true]])
+  assert.deepEqual(combined.against.map(item=>[item.id,item.actual,item.equal]),[[a,3,true]])
+  assert.equal(combined.status,'review_required')
+  assert.deepEqual(combined.review.map(item=>item.id),[b])
+  assert(!('equal' in combined.review[0]))
   assert(!JSON.stringify(call('timeline')).includes(draft))
 })
 
@@ -74,7 +74,7 @@ test('rejects other works and inactive rules before evaluating any part of a dra
   const elsewhere=point('独立刊物字数','独立刊物按三项写',{unit:'items',count:3},other)
   const baseline=point('邮件行数','长期通知给馆里三行',{unit:'lines',count:3})
   const superseded=point('邮件数量','先准备五项',{unit:'items',count:5})
-  const replacement=point('邮件数量','永久改用四项',{kind:'change',target:superseded,unit:'items',count:4})
+  const replacement=point('邮件数量','永久改用四项列表',{kind:'change',target:superseded,unit:'items',count:4,countTarget:'format'})
   const veto=point('不要做的样稿','已否决两行样稿',{kind:'reject',unit:'lines',count:2})
   const affected=point('已经不合适的交件','邮寄时添一句问候',{unit:'sentences',count:1})
   call('remember',{kind:'evidence',title:'地址已取消',body:'查证了书面记录',affects:[affected]})

@@ -8,6 +8,8 @@ const XL_PROJECT = '项目'
 const XL_TASK_DIR = '任务结果/00_AI自动化框架'
 const DENIED = /^(?:应用数据|运行数据|本地缓存|待删除|密钥|凭据|supabase|cache|caches|temp|tmp|logs|secrets|credentials|owner-preview-.+)$/i
 const PRIVATE_NAME = /凭据|口令|密钥|私钥|访问令牌|password|access[-_.]?token/i
+const PRIVATE_PATH = /密码|授权码|验证码|机密|密文|私密|令牌|权限|登录态|账号|个人隐私|(?:api|private)[_. -]?key|passwd|token|oauth|bearer|cookie|(?:^|[. _-])(?:private|runtime|backup|auth|session|sessions|config|env|passwd|vault|login|credentials?|id_rsa|id_ed25519|key|pem|dpapi)(?:[. _-]|$)/i
+const SPECIAL_FILE = /^(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³])(?:\.|$)|^(?:agents|claude|gemini|skill)\.md$/i
 const FILENAMES = new Set(Object.values(DEFAULT_LAYOUT.files).flat().concat([
   '任务书.md', '任务书-当前.md', '任务书_当前.md', 'brief-current.md', 'brief_current.md',
   'TASK.md', 'CURRENT.md', '任务与交接.md', '交接.md', '验收.md', '任务说明.md',
@@ -239,6 +241,26 @@ export function documentSnapshot(db,root,{work,document,sha256}={}){
   check(typeof work==='string' && typeof document==='string' && (entrance||FILENAMES.has(document.toLowerCase())),'请选择可查看的原件',404)
   const item=db.prepare('SELECT folder,identity FROM works WHERE id=? AND present=1').get(work)
   check(entrance||item?.folder,'这项工作的目录已不在工作区',404)
+  return snapshot(root,item,work,document,sha256,entrance)
+}
+
+// Internal to the curated index. Never pass an open_document argument here.
+// Unlike the fixed catalog filenames, every segment comes from an untrusted
+// manifest. Check before path.join (normalization would hide traversal).
+export function projectFile(db,root,work,document,sha256){
+  const index=/^glow-sources(?:\.[a-zA-Z0-9_-]{1,64})?\.json$/.test(document)
+  const parts=document.split('/')
+  check(typeof work==='string'&&parts.length<=20&&document.length<=420&&
+    (index||(/^[a-f0-9]{64}$/.test(sha256)&&/\.(?:md|json|txt)$/i.test(document)))&&
+    parts.every(p=>publicName(p)&&p===p.trim()&&!/[\\~%<>?"*|\u007f\u202a-\u202e\u2066-\u2069]/u.test(p)&&
+      !PRIVATE_PATH.test(p)&&!SPECIAL_FILE.test(p)),
+    '该原件不可查看',403)
+  const item=db.prepare("SELECT folder,identity FROM works WHERE id=? AND category='project' AND present=1").get(work)
+  check(item?.folder&&!/[\\/]/.test(item.folder),'项目已不在目录中',404)
+  return snapshot(root,item,work,document,sha256,false,index?65536:TEXT_LIMIT)
+}
+
+function snapshot(root,item,work,document,sha256,entrance,maxBytes){
   const base=canonicalRoot(root)
   const dir=entrance?base:checkedWorkFolder(base,item)
   let file
@@ -248,7 +270,8 @@ export function documentSnapshot(db,root,{work,document,sha256}={}){
     if(UNAVAILABLE.has(error.code)) check(false,'找不到此原件',404)
     throw error
   }
-  const content=readStableFile(file)
+  if(maxBytes)check(rel(dir,file)===document,'项目原件路径不一致',403)
+  const content=readStableFile(file,maxBytes)
   // Confirm that both the document and its parent still refer to the observed entries.
   check(entrance||checkedWorkFolder(base,item)===dir,'目录正在变更，请刷新后重试',409)
   check(stamp(lstatSync(file,{bigint:true}))===content.stamp,'原件正在变更，请刷新后重试',409)
@@ -262,13 +285,13 @@ export function documentSnapshot(db,root,{work,document,sha256}={}){
 
 // Positions are UTF-16 offsets in the decoded file, with CRLF left intact.
 // Reaching EOF after a jump is not evidence of reading the skipped prefix.
-export function readDocument(db,root,{work,document,offset=0,limit=4500,sha256,find}={}){
+export function readDocument(db,root,{work,document,offset=0,limit=4500,sha256,find}={},load=documentSnapshot){
   check(Number.isSafeInteger(offset) && offset>=0 && Number.isSafeInteger(limit) && limit>0 && limit<=16000,'分页范围无效')
   check(find===undefined||typeof find==='string'&&find.trim()&&find.length<=200&&find.isWellFormed()&&find.length<=limit,'查找原文须为 1 至 200 字，且不超过页长')
-  const {text,path,sha256:hash}=documentSnapshot(db,root,{work,document,sha256})
+  const {text,path,sha256:hash,source}=load(db,root,{work,document,sha256})
   check(offset<=text.length && !isLowSurrogate(text.charCodeAt(offset)),'分页起点无效')
   const total=text.length
-  const base={work,document,path,sha256:hash,total}
+  const base={work,document,path,sha256:hash,total,...(source&&{source})}
   const hit=find===undefined?offset:text.indexOf(find,offset)
   if(hit<0)return {...base,found:false,searched:[offset,total],text:'',offset,end:offset,nextOffset:null,complete:false}
   const start=hit
@@ -307,10 +330,10 @@ function checkedWorkFolder(root,item){
   return folder
 }
 
-function readStableFile(file){
+function readStableFile(file,maxBytes=TEXT_LIMIT){
   const expected=optionalStat(file)
   check(expected?.isFile() && expected.nlink===1n,'该原件不可查看',403)
-  check(expected.size<=BigInt(TEXT_LIMIT),'原件超过 512 KiB，请在本地打开',413)
+  check(expected.size<=BigInt(maxBytes),'原件超过 '+(maxBytes/1024)+' KiB，请在本地打开',413)
   const fd=openSync(file,constants.O_RDONLY | (constants.O_NOFOLLOW??0) | (constants.O_NONBLOCK??0))
   try{
     const opened=fstatSync(fd,{bigint:true})

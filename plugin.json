@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "goalos-mcp",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "GlowOS local workspace for MCP clients and people. Trace goals and changes, check decisions, and resume work with original sources. Includes the classic GoalOS board.",
   "license": "LicenseRef-MITNC-1.0",
   "repository": "https://github.com/xie1017588686-blip/goalos-mcp",

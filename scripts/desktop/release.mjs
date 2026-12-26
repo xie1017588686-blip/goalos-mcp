@@ -5,7 +5,7 @@ import path from 'node:path';
 export const PRODUCT = 'GlowOS';
 export const FORMAT = 1;
 export const DATA_SCHEMA = 2;
-export const DEFAULT_VERSION = '2.4.0';
+export const DEFAULT_VERSION = '2.5.0';
 export const ENTRY = 'bin/glow.mjs';
 export const HOOK = 'bin/glow-hook.mjs';
 export const CONNECT = 'bin/glow-connect.mjs';
